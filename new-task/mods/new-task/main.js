@@ -124,18 +124,67 @@ async function sh(cmd, args, opts = {}) {
   }
 }
 
-// Extra project roots from projects.json: a root may be a checkout itself
-// (~/.config/fish) or a folder of checkouts (~/.talon/user).
-async function extraRoots() {
+// projects.json: `main` is the folder of core checkouts (default ~/Development),
+// `roots` are extra roots, each a checkout itself (~/.config/fish) or a folder
+// of checkouts (~/.talon/user).
+async function projectConfig() {
+  let parsed = null;
   try {
     const raw = await readTextFile(`${appHome()}/projects.json`);
-    const roots = raw ? JSON.parse(raw)?.roots : null;
-    return (Array.isArray(roots) ? roots : [])
-      .filter((root) => typeof root === "string" && root.trim())
-      .map((root) => expandHome(root.trim()).replace(/\/+$/, ""));
+    parsed = raw ? JSON.parse(raw) : null;
+  } catch {}
+  const main = typeof parsed?.main === "string" && parsed.main.trim()
+    ? expandHome(parsed.main.trim()).replace(/\/+$/, "")
+    : DEV_ROOT();
+  const roots = (Array.isArray(parsed?.roots) ? parsed.roots : [])
+    .filter((root) => typeof root === "string" && root.trim())
+    .map((root) => expandHome(root.trim()).replace(/\/+$/, ""));
+  return { main, roots };
+}
+
+let mainRoot = null;
+const mainFolder = () => mainRoot ?? DEV_ROOT();
+
+// Core projects: every folder in the main folder with a `.git` directory (a
+// linked worktree has a `.git` file and is left out). No git runs, so they show
+// at once and stay listed even when a git call in the full scan fails.
+async function coreProjects() {
+  const { main } = await projectConfig();
+  mainRoot = main;
+  let names;
+  try {
+    names = await fs.readdir(main);
   } catch {
     return [];
   }
+  const out = [];
+  await Promise.all(names.filter((n) => !n.startsWith(".")).map(async (name) => {
+    const path = `${main}/${name}`;
+    try {
+      await fs.readdir(`${path}/.git`);
+    } catch {
+      return;
+    }
+    out.push({ path, name, repo: null, remote: "origin", branch: null, base: null, linked: false, mainPath: null, core: true });
+  }));
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Scanned projects win; a core project the scan missed is kept as-is.
+function withCore(projects, core) {
+  const paths = new Set(projects.map((p) => p.path));
+  const missing = (core ?? []).filter((c) => !paths.has(c.path));
+  if (!missing.length) return projects;
+  return [...projects, ...missing].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// The default branch for a core project that has not been scanned yet.
+async function defaultBase(project) {
+  const remote = project.remote || "origin";
+  const head = await sh("git", ["-C", project.path, "symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`]);
+  if (head.ok && head.out) return head.out;
+  const main = await sh("git", ["-C", project.path, "rev-parse", "--quiet", "--verify", `refs/remotes/${remote}/main`]);
+  return main.ok ? `${remote}/main` : "main";
 }
 
 // Base-branch overrides from bases.json, keyed by GitHub repo ("owner/name"),
@@ -194,7 +243,7 @@ async function branchesFor(project) {
   return local.ok ? local.out.split("\n").map((l) => l.trim()).filter(Boolean) : [];
 }
 
-// Top-level git checkouts in ~/Development and the configured extra roots,
+// Top-level git checkouts in the main folder and the configured extra roots,
 // with their GitHub repo when known.
 async function scanProjects() {
   const dirs = [];
@@ -202,7 +251,8 @@ async function scanProjects() {
   const add = (dir) => {
     if (!seenDirs.has(dir)) { seenDirs.add(dir); dirs.push(dir); }
   };
-  for (const root of [DEV_ROOT(), ...await extraRoots()]) {
+  const { main, roots } = await projectConfig();
+  for (const root of [main, ...roots]) {
     const top = await sh("git", ["-C", root, "rev-parse", "--show-toplevel"]);
     if (top.ok) { add(top.out || root); continue; }
     let names;
@@ -419,12 +469,12 @@ function newWorktreeRow(p, groupTitle) {
   return {
     kind: "new-worktree",
     key: `nw:${p.path}`,
-    title: `New worktree from ${p.base ?? "main"}`,
+    title: `New worktree from ${p.base ?? "default branch"}`,
     subtitle: `${p.name} · ${p.path}`,
     path: p.path,
     name: p.name,
     repo: p.repo,
-    base: p.base ?? "main",
+    base: p.base ?? null,
     nested: true,
     search: `${groupTitle} new worktree branch ${p.name} ${p.path} ${p.base ?? ""}`,
   };
@@ -565,6 +615,7 @@ export default class NewTask extends View {
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
 
+    this.core = [];
     const cache = shared("new-task.cache");
     if (cache?.projects && cache?.worktrees && cache?.prs) {
       this.projects = cache.projects;
@@ -577,6 +628,11 @@ export default class NewTask extends View {
     }
     cx.spawn(async (cx) => {
       await this.loadTasks();
+      cx.notify();
+    });
+    cx.spawn(async (cx) => {
+      this.core = await coreProjects();
+      this.projects = withCore(this.projects, this.core);
       cx.notify();
     });
     // Escape and any user rebinding still arrive as commands; Tab is handled by
@@ -693,7 +749,7 @@ export default class NewTask extends View {
         scanProjects(),
       ]);
       this.agents = agentList;
-      this.projects = await applyBaseOverrides(projects, await loadBases());
+      this.projects = withCore(await applyBaseOverrides(projects, await loadBases()), this.core);
       this.worktrees = await scanWorktrees(projects);
       this.loading = false;
       keepSelection();
@@ -1324,7 +1380,7 @@ export default class NewTask extends View {
     const exists = await sh("git", ["-C", repo.path, "rev-parse", "--verify", `refs/heads/${branch}`]);
     const args = exists.ok
       ? ["-C", repo.path, "worktree", "add", dir, branch]
-      : ["-C", repo.path, "worktree", "add", "-b", branch, dir, base || "main"];
+      : ["-C", repo.path, "worktree", "add", "-b", branch, dir, base || await defaultBase(repo)];
     const added = await sh("git", args, { timeout: 120000 });
     if (!added.ok) throw new Error(added.err || `Could not create a worktree at ${dir}.`);
     return { path: dir, branch };
@@ -1332,7 +1388,7 @@ export default class NewTask extends View {
 
   async cloneRepo(repo) {
     const name = repo.split("/")[1];
-    const dir = `${DEV_ROOT()}/${name}`;
+    const dir = `${mainFolder()}/${name}`;
     const exists = await sh("git", ["-C", dir, "rev-parse", "--show-toplevel"]);
     if (!exists.ok) {
       const cloned = await sh("gh", ["repo", "clone", repo, dir], { timeout: 180000 });
@@ -1727,7 +1783,7 @@ export default class NewTask extends View {
                 .child(svg("mods/new-task/git-branch.svg").size(14).flex_none().text_color(t.dim))
                 .child(div().flex_none().text_size(11.5).text_color(t.dim).child("From"))
                 .child(div().flex_1().min_w(0).truncate().text_size(12.5)
-                  .text_color(t.foreground).child(this.chosen.base ?? "main"))
+                  .text_color(t.foreground).child(this.chosen.base ?? "default branch"))
                 .child(svg("mods/new-task/chevron-right.svg").size(11).flex_none().text_color(t.dim)),
             )
             .when(this.baseOpen, (el) => el.child(

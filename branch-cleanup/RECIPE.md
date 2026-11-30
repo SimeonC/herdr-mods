@@ -16,7 +16,8 @@ Needs `git` and `gh`.
 
 A 900×720 dialog:
 
-- **Header:** "Branch cleanup", a **Rescan** button, and chips for the **Stale**
+- **Header:** "Branch cleanup", a **History** button (toggles to **Branches**),
+  a **Rescan** button, and chips for the **Stale**
   limit (default 30 days) and **Backups** retention (default 14 days); clicking
   a chip cycles it. A `Clean N` button appears when rows are selected.
 - **Rows**, one per worktree or branch, with the repo group above them. Each row
@@ -24,6 +25,11 @@ A 900×720 dialog:
   `Ready`, `Review`, `Kept`, `Backup`, or a running state. Reasons are listed on
   the row (merged PR, closed PR, stale, backup branch, keep-list, unpushed
   commits). A row with a worktree deletes the worktree and its branch together.
+- **History** lists every removal and failure, newest first: branch, source
+  (`auto`/`manual`), outcome, PR, a `tagged` badge when a backup tag was saved,
+  and age. The tooltip has the tip commit and the restore command
+  (`git branch <branch> <tag>`, or `<sha>` until `git gc`), or the failure
+  reason.
 - **Background state** shows in the Agent bar as `Cleaning N…` while a batch
   runs and `N to clean` otherwise (clicking it opens this dialog).
 
@@ -52,6 +58,8 @@ A 900×720 dialog:
 - `branch-cleanup-keep` and the old `~/.config/worktree-gc/keep` — extra keep
   patterns.
 - `branch-cleanup-last.json` — the last scan, what the dialog opens from.
+- `branch-cleanup-history.json` — removals and failures, newest first, capped at
+  500 entries.
 - `branch-cleanup-request.json` — scan/clean requests handed to the background
   copy.
 - `shared("branch-cleanup")` — counts the Agent bar reads.

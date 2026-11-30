@@ -580,12 +580,59 @@ function agoLabel(at) {
   return `${Math.round(seconds / 86400)}d ago`;
 }
 
+// Every removal and failure, newest first, capped at HISTORY_MAX entries.
+const HISTORY_MAX = 500;
+const historyPath = () => `${appHome()}/branch-cleanup-history.json`;
+
+async function readHistory() {
+  let raw = null;
+  try {
+    raw = await readTextFile(historyPath());
+  } catch {}
+  let list = [];
+  try {
+    list = JSON.parse(raw ?? "[]");
+  } catch {}
+  return { raw, list: Array.isArray(list) ? list : [] };
+}
+
+async function recordHistory(source, removed, failed) {
+  if (!removed.length && !failed.length) return;
+  const at = Date.now();
+  const entry = (row, outcome, why = null) => ({
+    at, source, outcome, why,
+    kind: row.kind, repo: row.repo, branch: row.branch ?? null, path: row.path ?? null,
+    main: row.main ?? null, sha: row.sha ?? null, tag: row.savedTag ?? null,
+    reasons: row.reasons ?? [],
+    pr: row.pr ? { number: row.pr.number, state: row.pr.state } : null,
+  });
+  const fresh = [
+    ...removed.map((row) => entry(row, "removed")),
+    ...failed.map(({ row, why }) => entry(row, "failed", why)),
+  ];
+  // writeTextFile rejects a stale snapshot; reread and retry once.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { raw, list } = await readHistory();
+    const next = [...fresh, ...list].slice(0, HISTORY_MAX);
+    try {
+      await writeTextFile(historyPath(), `${JSON.stringify(next, null, 1)}\n`, raw);
+      return;
+    } catch {}
+  }
+}
+
 async function applyRows(rows) {
   const removed = [];
   const failed = [];
   const live = await liveCwds();
   for (const row of rows) {
     try {
+      // The tip, so History can say how to restore what was deleted.
+      const tip = await git(
+        row.kind === "worktree" ? row.path : row.main,
+        ["rev-parse", row.kind === "worktree" ? "HEAD" : `refs/heads/${row.branch}`],
+      );
+      row.sha = tip.ok ? tip.out : null;
       if (row.pr?.state === "MERGED" && row.branch) {
         const after = await afterPr(row.common, `refs/heads/${row.branch}`, row.pr);
         if (after > 0) throw new Error(`${after} commit(s) since the merged PR`);
@@ -602,6 +649,7 @@ async function applyRows(rows) {
         const tag = `branch-cleanup/${date}/${row.branch}`;
         const tagged = await git(row.main, ["tag", "-f", tag, row.branch]);
         if (!tagged.ok) throw new Error(`could not save backup tag: ${tagged.err}`);
+        row.savedTag = tag;
       }
       if (row.kind === "worktree") {
         if (isLive(row.path, live)) throw new Error("in use by a live terminal");
@@ -648,6 +696,8 @@ export default class BranchCleanup extends View {
     this.syncing = false;
     this.handledRescan = 0;
     this.repos = 0;
+    this.view = "rows";
+    this.history = [];
 
     if (this.autoCopy) {
       if (checking()) return;
@@ -761,6 +811,7 @@ export default class BranchCleanup extends View {
     setShared("branch-cleanup.cleaning", { count: rows.length, at: Date.now() });
     try {
       const { removed, failed } = await applyRows(rows);
+      await recordHistory("manual", removed, failed);
       const removedKeys = new Set(removed.map((r) => `${r.kind}|${r.repo}|${r.branch}`));
       let base = this.rows;
       if (!base.length) {
@@ -824,7 +875,8 @@ export default class BranchCleanup extends View {
         if (cfg.auto) {
           const auto = this.rows.filter((r) => r.verdict === "auto" && r.checked);
           if (auto.length) {
-            const { removed } = await applyRows(auto);
+            const { removed, failed } = await applyRows(auto);
+            await recordHistory("auto", removed, failed);
             if (removed.length) {
               this.rows = this.rows.filter((r) => !removed.includes(r));
               notify({
@@ -866,6 +918,17 @@ export default class BranchCleanup extends View {
       this.error = "Could not queue the cleanup.";
       cx.notify();
     });
+  }
+
+  toggleHistory(cx) {
+    this.view = this.view === "history" ? "rows" : "history";
+    if (this.view === "history") {
+      cx.spawn(async (cx) => {
+        this.history = (await readHistory()).list;
+        cx.notify();
+      });
+    }
+    cx.notify();
   }
 
   render() {
@@ -991,47 +1054,176 @@ export default class BranchCleanup extends View {
       })
       .child(allChecked ? "none" : "all");
 
+    const showHistory = this.view === "history";
+
+    // Header: what this is and its state, Branches/History, refresh and close.
+    const tab = (id, label, active, onClick) =>
+      own(div())
+        .id(id)
+        .h(22)
+        .px(10)
+        .rounded(5)
+        .text_size(11.5)
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .bg(active ? t.surface : t.raised)
+        .text_color(active ? t.foreground : t.dim)
+        .when(active, (el) => el.font_medium().border_1().border_color(t.border))
+        .when(!active, (el) => el.hover((e) => e.text_color(t.foreground)))
+        .on_click((_e, cx) => onClick(cx))
+        .child(label);
+
+    const iconButton = (id, icon, tip, onClick) =>
+      own(div())
+        .id(id)
+        .size(26)
+        .rounded(6)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(t.dim)
+        .cursor_pointer()
+        .hover((el) => el.bg(t.hover).text_color(t.foreground))
+        .tooltip(tip)
+        .on_click((_e, cx) => onClick(cx))
+        .child(svg(`mods/branch-cleanup/${icon}.svg`).size(14).flex_none());
+
+    const summary = this.error
+      ?? `${auto.length} ready · ${review.length} to review · ${kept.length} kept`
+        + (this.reportAt ? ` · scanned ${agoLabel(this.reportAt)}` : "");
+
     const header = h_flex()
       .h(52)
       .px(14)
-      .gap(8)
+      .gap(10)
       .items_center()
       .border_b(1)
       .border_color(t.border)
       .child(svg("mods/branch-cleanup/git-branch.svg").size(18).flex_none().text_color(t.accent))
       .child(
-        v_flex().gap(1).min_w(0)
+        v_flex().flex_1().gap(1).min_w(0)
           .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Branch cleanup"))
-          .child(div().truncate().text_size(10.5).text_color(this.error ? t.blocked : t.dim)
-            .child(this.error ?? `${auto.length} auto · ${review.length} to review · ${kept.length} kept${this.reportAt ? ` · scanned ${agoLabel(this.reportAt)}` : ""}`)),
+          .child(div().truncate().text_size(10.5).text_color(this.error ? t.blocked : t.dim).child(summary)),
       )
-      .child(div().flex_1())
-      .child(button("bc-auto", this.auto ? "Auto: on" : "Auto: off", (cx) => {
-        this.auto = !this.auto;
-        this.saveConfig({ auto: this.auto });
-        publish(this.rows, this.staleDays, this.auto, this.reportAt ?? Date.now());
-        cx.notify();
-      }))
-      .child(button("bc-age", `Stale: ${this.staleDays}d`, (cx) => {
-        this.cycleAge();
-        this.saveConfig({ staleDays: this.staleDays });
-        this.requestScan(cx, { fetch: false });
-      }))
-      .child(button("bc-backup", `Backups: ${this.backupDays}d`, (cx) => {
-        this.cycleBackup();
-        this.saveConfig({ backupDays: this.backupDays });
-        this.requestScan(cx, { fetch: false });
-      }))
-      .child(button("bc-scan", "Rescan", (cx) => this.requestScan(cx, { fetch: true })))
-      .child(button("bc-close", "Close", () => {
-        if (overlay) closeOverlay(overlay);
-      }));
+      .child(
+        h_flex().flex_none().p(2).gap(2).rounded(7).bg(t.raised)
+          .child(tab("bc-tab-rows", "Branches", !showHistory, (cx) => { if (showHistory) this.toggleHistory(cx); }))
+          .child(tab("bc-tab-history", "History", showHistory, (cx) => { if (!showHistory) this.toggleHistory(cx); })),
+      )
+      .child(
+        h_flex().flex_none().gap(2)
+          .child(iconButton("bc-scan", "refresh", "Rescan (fetches every repo)", (cx) => this.requestScan(cx, { fetch: true })))
+          .child(iconButton("bc-close", "x", "Close", () => { if (overlay) closeOverlay(overlay); })),
+      );
+
+    // Footer settings: a plain label and the current value; clicking the value
+    // changes it.
+    const setting = (id, label, value, tip, onClick) =>
+      h_flex().flex_none().gap(5).items_center()
+        .child(div().text_size(11).text_color(t.dim).child(label))
+        .child(
+          own(div())
+            .id(id)
+            .h(20)
+            .px(7)
+            .rounded(5)
+            .bg(t.raised)
+            .text_size(11)
+            .text_color(t.foreground)
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .hover((el) => el.bg(t.hover))
+            .tooltip(tip)
+            .on_click((_e, cx) => onClick(cx))
+            .child(value),
+        );
+
+    const toggle = (id, label, on, tip, onClick) =>
+      own(h_flex())
+        .id(id)
+        .flex_none()
+        .gap(6)
+        .items_center()
+        .cursor_pointer()
+        .tooltip(tip)
+        .on_click((_e, cx) => onClick(cx))
+        .child(
+          div().w(26).h(15).flex_none().rounded(8).p(2).flex().items_center()
+            .bg(on ? t.accent : t.border)
+            .when(on, (el) => el.justify_end())
+            .child(div().size(11).rounded(6).bg(on ? t.accent_foreground : t.surface)),
+        )
+        .child(div().text_size(11).text_color(on ? t.foreground : t.dim).child(label));
+
+    const settings = h_flex().gap(14).items_center()
+      .child(toggle("bc-auto", "Auto-clean merged", this.auto,
+        "Remove merged, clean worktrees and branches in the background", (cx) => {
+          this.auto = !this.auto;
+          this.saveConfig({ auto: this.auto });
+          publish(this.rows, this.staleDays, this.auto, this.reportAt ?? Date.now());
+          cx.notify();
+        }))
+      .child(setting("bc-age", "Stale after", `${this.staleDays} days`,
+        `Unmerged branches older than this go to Review. Click to change (${AGE_STEPS.join(", ")} days).`, (cx) => {
+          this.cycleAge();
+          this.saveConfig({ staleDays: this.staleDays });
+          this.requestScan(cx, { fetch: false });
+        }))
+      .child(setting("bc-backup", "Keep backups", `${this.backupDays} days`,
+        `Backup branches are kept this long, then reviewed. Click to change (${BACKUP_STEPS.join(", ")} days).`, (cx) => {
+          this.cycleBackup();
+          this.saveConfig({ backupDays: this.backupDays });
+          this.requestScan(cx, { fetch: false });
+        }));
 
     const sections = [
       section("Ready to clean", auto, this.auto ? "auto" : "auto is off"),
       section("Review", review, "unmerged, closed PR or stale", toggleAll),
       section("Kept", kept, "click to override"),
     ].filter(Boolean);
+
+    const restoreHint = (h) => {
+      if (!h.branch) return "";
+      if (h.tag) return `\nRestore: git branch ${h.branch} ${h.tag}`;
+      if (h.sha) return `\nRestore (until git gc): git branch ${h.branch} ${h.sha}`;
+      return "";
+    };
+    const historyView = (h, i) => {
+      const failedRow = h.outcome === "failed";
+      const label = `${h.repo}/${h.branch ?? "(detached)"}`;
+      const detail = failedRow ? h.why : (h.path ?? h.main ?? "");
+      return own(h_flex())
+        .id(`bc-h-${i}`)
+        .h(44)
+        .mx(4)
+        .px(8)
+        .gap(8)
+        .rounded(7)
+        .items_center()
+        .hover((e) => e.bg(t.hover))
+        .tooltip(`${label}${h.path ? `\n${h.path}` : ""}\n${new Date(h.at).toLocaleString()}`
+          + `\n${h.source === "auto" ? "Auto-clean" : "Manual clean"}: ${(h.reasons ?? []).join("; ")}`
+          + (h.sha ? `\nTip: ${h.sha}` : "")
+          + (failedRow ? `\nFailed: ${h.why}` : restoreHint(h)))
+        .child(svg(h.kind === "worktree"
+          ? "mods/branch-cleanup/folder.svg"
+          : "mods/branch-cleanup/git-branch.svg").size(14).flex_none().text_color(t.muted))
+        .child(
+          v_flex().flex_1().min_w(0).gap(1)
+            .child(
+              h_flex().gap(6).items_center()
+                .child(div().truncate().text_size(12.5).font_medium().text_color(t.foreground).child(label))
+                .when(Boolean(h.pr), (el) => el.child(badge(`#${h.pr.number} ${String(h.pr.state).toLowerCase()}`))),
+            )
+            .child(div().truncate().text_size(10.5).text_color(failedRow ? t.blocked : t.dim).child(detail ?? "")),
+        )
+        .when(Boolean(h.tag), (el) => el.child(badge("tagged", t.dim)))
+        .child(badge(h.source, t.dim))
+        .child(badge(failedRow ? "failed" : "removed", failedRow ? t.blocked : t.dim))
+        .child(div().flex_none().w(56).text_size(10).text_color(t.dim).child(agoLabel(h.at)));
+    };
 
     const body = v_flex()
       .id("bc-body")
@@ -1040,10 +1232,14 @@ export default class BranchCleanup extends View {
       .py(4)
       .overflow_y_scrollbar()
       .track_scroll(this.scroll)
-      .when(sections.length === 0, (el) => el.child(
+      .when(showHistory && this.history.length === 0, (el) => el.child(
+        div().p(24).text_size(12).text_color(t.dim).child("Nothing cleaned yet."),
+      ))
+      .when(showHistory, (el) => el.children(this.history.map(historyView)))
+      .when(!showHistory && sections.length === 0, (el) => el.child(
         div().p(24).text_size(12).text_color(t.dim).child(this.status || "Nothing to clean."),
       ))
-      .children(sections);
+      .when(!showHistory, (el) => el.children(sections));
 
     const footer = h_flex()
       .h(50)
@@ -1052,12 +1248,15 @@ export default class BranchCleanup extends View {
       .items_center()
       .border_t(1)
       .border_color(t.border)
+      .when(showHistory, (el) => el.child(div().text_size(10.5).text_color(t.dim)
+        .child(`${this.history.length} ${this.history.length === 1 ? "entry" : "entries"} · hover a row for how to restore it`)))
+      .when(!showHistory, (el) => el.child(settings))
+      .child(div().flex_1().min_w(0))
       .when(Boolean(this.status), (el) => el.child(
-        div().truncate().text_size(10.5).text_color(this.error ? t.blocked : t.dim).child(this.status),
+        div().min_w(0).truncate().text_size(10.5).text_color(this.error ? t.blocked : t.dim).child(this.status),
       ))
-      .child(div().flex_1())
-      .child(button("bc-clean", `Clean ${selected.length}`,
-        (cx) => this.clean(cx, overlay), { primary: true, disabled: selected.length === 0 }));
+      .when(!showHistory, (el) => el.child(button("bc-clean", `Clean ${selected.length}`,
+        (cx) => this.clean(cx, overlay), { primary: true, disabled: selected.length === 0 })));
 
     return v_flex().size_full().bg(t.surface).child(header).child(body).child(footer);
   }

@@ -19,8 +19,12 @@ An 880×720 dialog, top to bottom:
 - **Results.** Running sessions list live agents and shells. PRs are the
   authored, assigned and local PRs (`gh` searches). Worktrees are linked
   checkouts not already shown as a space, with the repo group above each.
-  New lists projects (top-level git checkouts in `~/Development`, plus
-  `projects.json` roots).
+  New lists projects: the core checkouts in the main folder (`projects.json`
+  `main`, default `~/Development`), plus `projects.json` roots. Core checkouts
+  are any folder there with a `.git` directory; they are listed without running
+  git, so they show at once and stay listed if a git call in the scan fails.
+  Until the scan fills in a core project's base, its new worktree is made from
+  `origin/HEAD` (else `origin/main`, else `main`).
 - **Composer**, revealed when a row is chosen: the agent chip (Claude Code), the
   project's task chips, **Terminal**, and **+ Task**. The black chip is the
   active stop; Enter runs it or opens the form. A **Terminal** run opens a shell

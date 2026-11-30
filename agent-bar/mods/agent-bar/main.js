@@ -21,6 +21,27 @@ const LINK_H = 15;   // the linked-parent line
 const SERVER_H = 23; // a row of server chips
 const SUB_H = 20;    // one nested child row
 
+// Server chips wrap inside the card, so the card must reserve one SERVER_H per
+// wrapped row. Chip width is estimated: fixed chrome (padding, icon, gaps, ↗)
+// plus ~6.2px per label character at 10px.
+const CHIP_FIXED = 36;
+const CHIP_CHAR = 6.2;
+const CHIP_GAP = 3;
+const CARD_INNER = CARD_W - 2 * 6 - 4; // card padding and a focused 2px border
+const chipLabel = (s) => `${s.command || s.term.program?.name || "server"} :${s.port}`;
+function serverRows(servers) {
+  if (!servers.length) return 0;
+  let rows = 1;
+  let used = 0;
+  for (const s of servers) {
+    const w = Math.min(CARD_INNER, CHIP_FIXED + chipLabel(s).length * CHIP_CHAR);
+    if (used > 0 && used + CHIP_GAP + w > CARD_INNER) { rows++; used = w; }
+    else used += (used > 0 ? CHIP_GAP : 0) + w;
+  }
+  return rows;
+}
+const serverExtras = (servers) => Array(serverRows(servers)).fill(SERVER_H);
+
 const spanFor = (extras) =>
   Math.max(2, Math.ceil((BASE_H + extras.reduce((n, h) => n + h, 0) + GAP) / (UNIT + GAP)));
 const spanH = (span) => span * UNIT + (span - 1) * GAP;
@@ -251,7 +272,7 @@ export default class AgentBar extends View {
   }
 
   serverChip(t, s) {
-    const label = `${s.command || s.term.program?.name || "server"} :${s.port}`;
+    const label = chipLabel(s);
     return own(h_flex())
       .id(`sv-${s.term.address}-${s.port}`)
       .flex_none()
@@ -472,7 +493,7 @@ export default class AgentBar extends View {
       const subs = subRows(a.address);
       const span = spanFor([
         ...(link ? [LINK_H] : []),
-        ...(servers.length ? [SERVER_H] : []),
+        ...serverExtras(servers),
         ...subs.map(() => SUB_H),
       ]);
       const el = own(v_flex())
@@ -537,7 +558,7 @@ export default class AgentBar extends View {
       const subs = subRows(term.address);
       const span = spanFor([
         ...(link ? [LINK_H] : []),
-        ...(servers.length ? [SERVER_H] : []),
+        ...serverExtras(servers),
         ...subs.map(() => SUB_H),
       ]);
       const pic = icon(term.program, 14, t.muted);
@@ -739,7 +760,7 @@ export default class AgentBar extends View {
 
     const items = [
       ...flat.map((addr) => agentAddrs.has(addr) ? card(agentByAddr.get(addr)) : shellCard(byAddr.get(addr))),
-      ...(serverCard ? [{ el: serverCard, span: 2 }] : []),
+      ...(serverCard ? [{ el: serverCard, span: spanFor(serverExtras(standalone).slice(1)) }] : []),
     ];
     // The scroll area's width is the last frame's; before the first one, assume
     // the common six columns and correct on the next redraw.
