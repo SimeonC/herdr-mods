@@ -222,7 +222,19 @@ async function changedMarkdown(folder) {
   }
 }
 
+// The open window registers how it takes the keyboard back; a press on any
+// control does that, so keys never fall through to the terminal underneath.
+let claimKeyboard = () => {};
+
 const own = (element) =>
+  element.on_mouse_down("left", (_event, cx) => {
+    cx.stop_propagation();
+    claimKeyboard();
+  });
+
+// For containers holding a text input: stop the press (it must not drag the
+// window) without taking the keyboard from the input it just focused.
+const keep = (element) =>
   element.on_mouse_down("left", (_event, cx) => cx.stop_propagation());
 
 function badge(text, color) {
@@ -239,7 +251,7 @@ function badge(text, color) {
 }
 
 function textButton(t, id, label, onClick, options = {}) {
-  const { primary = false, disabled = false } = options;
+  const { primary = false, disabled = false, hint = null } = options;
   return own(
     h_flex()
       .id(id)
@@ -260,7 +272,12 @@ function textButton(t, id, label, onClick, options = {}) {
       .on_click((_event, cx) => {
         if (!disabled) onClick(cx);
       }),
-  ).child(label);
+  )
+    .gap(6)
+    .child(label)
+    .when(Boolean(hint), (element) =>
+      element.child(div().text_size(9.5).opacity(0.6).child(hint)),
+    );
 }
 
 export default class MarkdownPreview extends View {
@@ -324,7 +341,9 @@ export default class MarkdownPreview extends View {
     this.input.on("change", () => {
       this.draft = this.input.value();
     });
-    this.input.on("submit", (_event, cx) => this.addComment(cx));
+    this.input.on("submit", (event, cx) => {
+      if (!event?.secondary) this.addComment(cx);
+    });
 
     this.filterInput = InputState.new({ placeholder: "Filter files…" });
     this.filterInput.on("change", (_event, cx) => {
@@ -337,13 +356,26 @@ export default class MarkdownPreview extends View {
     });
 
     this.handle = cx.focus_handle();
+    // Keymap bindings run before a focused input sees the key, so Escape and
+    // Cmd-Enter work while typing a comment. R is handled in on_key_down
+    // instead: an input swallows it first, so typing "r" never refreshes.
     try {
       cx.bind_keys([
         { keystroke: "escape", action: "markdown_preview_close", context: "MarkdownPreview" },
+        { keystroke: "cmd-enter", action: "markdown_preview_comment", context: "MarkdownPreview" },
       ]);
     } catch {}
+    claimKeyboard = () => this.handle.focus();
 
     this.loadTabState();
+    if (!checking()) {
+      // A window does not take the keyboard when it opens; until something in
+      // it has focus, keys go to the terminal underneath.
+      this.handle.focus();
+      cx.timer.after(150, () => {
+        if (!this.selection && !this.menuOpen) this.handle.focus();
+      });
+    }
     if (checking()) {
       this.loading = false;
       return;
@@ -694,6 +726,7 @@ export default class MarkdownPreview extends View {
     this.draft = "";
     this.input.set_value("");
     this.input.blur();
+    this.handle.focus();
     cx.notify();
   }
 
@@ -732,6 +765,8 @@ export default class MarkdownPreview extends View {
     this.selection = null;
     this.draft = "";
     this.input.set_value("");
+    this.input.blur();
+    this.handle.focus();
     this.sentCount = -1;
     this.status = "Comment added.";
     this.persist();
@@ -830,6 +865,7 @@ export default class MarkdownPreview extends View {
     if (this.isController) return div().w(0).h(0);
 
     const t = theme();
+    const { width, height } = this.windowSize();
     const filtered = this.filteredFiles();
     const current = this.files.find((file) => file.path === this.selected);
 
@@ -852,13 +888,18 @@ export default class MarkdownPreview extends View {
           .child(`${basename(this.root || this.folder)} · ${terminalLabel(this.terminal)}`),
       )
       .child(
-        textButton(t, "mp-refresh", "Refresh", (cx) =>
-          cx.spawn(async (cx) => {
-            await this.refresh(cx, true);
-          }),
+        textButton(
+          t,
+          "mp-refresh",
+          "Refresh",
+          (cx) =>
+            cx.spawn(async (cx) => {
+              await this.refresh(cx, true);
+            }),
+          { hint: "R" },
         ),
       )
-      .child(textButton(t, "mp-close", "Close", () => this.closeManual()));
+      .child(textButton(t, "mp-close", "Close", () => this.closeManual(), { hint: "Esc" }));
 
     const fileBar = h_flex()
       .px(12)
@@ -921,7 +962,7 @@ export default class MarkdownPreview extends View {
           .border_color(t.input)
           .bg(t.background)
           .child(
-            h_flex()
+            keep(h_flex())
               .h(28)
               .flex_none()
               .px(7)
@@ -1101,17 +1142,20 @@ export default class MarkdownPreview extends View {
         ),
       );
 
-    const { width, height } = this.windowSize();
-    const grip = (id, mode, element) =>
-      own(
-        element
-          .id(id)
-          .absolute()
-          .on_mouse_down("left", (event, cx) => {
-            cx.stop_propagation();
-            this.resizing = { mode, x: event.position.x, y: event.position.y, width, height };
-          }),
-      );
+    // `edges`: which sides the grip moves (l, r, t, b). Right and bottom grips
+    // stop the press and only grow the content. A mod cannot move its window,
+    // so left and top grips let the press through to Herdr's window drag, which
+    // moves the window with the pointer, and grow the content by the same
+    // amount: the opposite edge stays put. One mouse-down handler only:
+    // `own()` would add a second whose stop_propagation keeps this one silent.
+    const grip = (id, edges, element) =>
+      element
+        .id(id)
+        .absolute()
+        .on_mouse_down("left", (_event, cx) => {
+          if (!edges.includes("l") && !edges.includes("t")) cx.stop_propagation();
+          this.resizing = { edges, x: null, y: null, width, height };
+        });
 
     return v_flex()
       .id("markdown-preview")
@@ -1124,10 +1168,26 @@ export default class MarkdownPreview extends View {
       .on_window_mouse_move((event, cx) => this.onResize(event, cx))
       .on_window_mouse_up("left", (_event, cx) => this.endResize(cx))
       .text_color(t.foreground)
+      // A press on a free area drags the window (not stopped) and takes the
+      // keyboard, so keys stop going to the terminal behind it.
+      .on_mouse_down("left", () => this.handle.focus())
+      .on_key_down((event, cx) => {
+        const mods = event.modifiers ?? {};
+        if (event.key === "r" && !mods.platform && !mods.control && !mods.alt && !mods.shift) {
+          cx.stop_propagation();
+          cx.spawn(async (cx) => {
+            await this.refresh(cx, true);
+          });
+        }
+      })
+      .on_action("markdown_preview_comment", (_event, cx) => {
+        if (this.selection) this.addComment(cx);
+      })
       .on_action("markdown_preview_close", (_event, cx) => {
         if (this.menuOpen) {
           this.menuOpen = false;
           this.filterInput.blur();
+          this.handle.focus();
           cx.notify();
           return;
         }
@@ -1142,12 +1202,15 @@ export default class MarkdownPreview extends View {
       .when(Boolean(menu), (element) => element.child(menu))
       .child(preview)
       .child(footer)
-      .child(grip("mp-grip-r", "x", div().top(0).right(0).w(GRIP).h_full().cursor_ew_resize()))
-      .child(grip("mp-grip-b", "y", div().left(0).bottom(0).h(GRIP).w_full().cursor_ns_resize()))
+      .child(grip("mp-grip-r", "r", div().top(0).right(0).w(GRIP).h_full().cursor_ew_resize()))
+      .child(grip("mp-grip-b", "b", div().left(0).bottom(0).h(GRIP).w_full().cursor_ns_resize()))
+      .child(grip("mp-grip-l", "l", div().top(0).left(0).w(GRIP).h_full().cursor_ew_resize()))
+      .child(grip("mp-grip-t", "t", div().top(0).left(0).h(GRIP).w_full().cursor_ns_resize()))
+      .child(grip("mp-grip-lt", "lt", div().top(0).left(0).w(14).h(14).cursor_nwse_resize()))
       .child(
         grip(
           "mp-grip-rb",
-          "xy",
+          "rb",
           div()
             .right(0)
             .bottom(0)
@@ -1192,9 +1255,24 @@ export default class MarkdownPreview extends View {
   onResize(event, cx) {
     const drag = this.resizing;
     if (!drag) return;
+    // The origin is the first move, so every delta uses the same coordinates.
+    if (drag.x === null) {
+      drag.x = event.position.x;
+      drag.y = event.position.y;
+      // Pointer positions and the sizes the mod sets need not share units
+      // (display scale, zoom). The root's bounds, in the pointer's units, next
+      // to the width it was given say how many pointer px make one mod px.
+      const measured = event.bounds?.width / drag.width;
+      drag.scale = Number.isFinite(measured) && measured > 0 ? measured : 1;
+      return;
+    }
     const next = { width: drag.width, height: drag.height };
-    if (drag.mode.includes("x")) next.width = drag.width + (event.position.x - drag.x);
-    if (drag.mode.includes("y")) next.height = drag.height + (event.position.y - drag.y);
+    const dx = (event.position.x - drag.x) / drag.scale;
+    const dy = (event.position.y - drag.y) / drag.scale;
+    if (drag.edges.includes("r")) next.width = drag.width + dx;
+    if (drag.edges.includes("l")) next.width = drag.width - dx;
+    if (drag.edges.includes("b")) next.height = drag.height + dy;
+    if (drag.edges.includes("t")) next.height = drag.height - dy;
     this.size = next;
     cx.notify();
   }
@@ -1315,7 +1393,7 @@ export default class MarkdownPreview extends View {
   }
 
   renderComposer(t, selection) {
-    return own(
+    return keep(
       v_flex()
         .id("mp-composer")
         .flex_none()
@@ -1363,8 +1441,15 @@ export default class MarkdownPreview extends View {
             .gap(8)
             .items_center()
             .child(div().flex_1())
-            .child(textButton(t, "mp-cancel", "Cancel", (cx) => this.cancelComment(cx)))
-            .child(textButton(t, "mp-add", "Comment", (cx) => this.addComment(cx), { primary: true })),
+            .child(
+              textButton(t, "mp-cancel", "Cancel", (cx) => this.cancelComment(cx), { hint: "Esc" }),
+            )
+            .child(
+              textButton(t, "mp-add", "Comment", (cx) => this.addComment(cx), {
+                primary: true,
+                hint: "⌘↩",
+              }),
+            ),
         ),
     );
   }

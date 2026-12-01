@@ -56,13 +56,21 @@ herdr-app do markdown-preview.open
   comments and presses Enter in the Claude session that opened the preview.
   The digest names each file, line range, quoted selection and comment. After a
   send the button shows **Sent ✓** until a comment changes.
-- Escape closes the open file dropdown first, then an open composer, then the
-  window.
-- Drag any free area to move the window. Drag the right edge, bottom edge or
-  bottom-right corner to resize it (Herdr windows have no resize of their own:
-  the overlay is sized by its content, and the content takes the dragged
-  size). The size is kept in `shared("markdown-preview.size")`; with none, the
-  window takes 94% × 90% of the app window, adjusted for Herdr's zoom.
+- Keys: **Esc** closes the file dropdown, then an open composer, then the
+  window; **R** refreshes (not while typing in a field); **⌘↩** (or Enter)
+  adds the comment being written. The buttons show their key.
+- The window takes the keyboard when it opens, and again on a press on a free
+  area or any control, and after a comment is added or cancelled, so keys
+  never reach the terminal behind it. Clicking the terminal hands the keyboard
+  back to it.
+- Drag any free area to move the window. Drag an edge or the top-left or
+  bottom-right corner to resize it. Herdr windows have no resize of their own:
+  the overlay is sized by its content, and the content takes the dragged size.
+  A mod cannot move its window, so the left and top grips let the press
+  through to Herdr's window drag and grow the content by the distance moved;
+  dragging the left edge up or down also moves the window. The size is kept
+  in `shared("markdown-preview.size")`; with none, the window takes 94% × 90%
+  of the app window, adjusted for Herdr's zoom.
 - Files are rendered whole, with no size cap. To put comments inline the
   document is cut into runs of whole blocks (at blank lines outside fenced code,
   before an unindented line), each its own `TextView`; a selection cannot span
