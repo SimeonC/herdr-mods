@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "title": "Markdown review",
+  "overlay": { "kind": "window" },
+  "palette": [
+    {
+      "title": "Markdown review",
+      "command": "mod.open",
+      "args": { "name": "markdown-preview" },
+      "words": "markdown md preview review comments changed"
+    }
+  ]
+}

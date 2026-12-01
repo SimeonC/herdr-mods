@@ -19,8 +19,9 @@ One bar, top to bottom:
   **Open Terminal in &lt;folder&gt;** button (⌘N) that runs `space.new` in the
   focused terminal's folder; then, right-aligned, `Cleaning N…` or `N to clean`
   (opens `branch-cleanup`), `N needs you` (blocked agents), agent/shell/server
-  counts, and three icon buttons: Files (toggles the right-hand panel),
-  Commands (command palette), plus (Herdr's new-tab menu).
+  counts, a **Markdown** button (opens the Markdown review for the focused tab),
+  and three icon buttons: Files (toggles the right-hand panel), Commands
+  (command palette), plus (Herdr's new-tab menu).
 - **Card grid.** Cards are 232px wide on a fixed 26px row unit (a plain card is
   two units; a card with a link, servers or sub-rows spans more), packed densely
   into as many columns as fit, in a vertical scroll area.
@@ -47,14 +48,21 @@ One bar, top to bottom:
   `branch-cleanup` mod; it is a summary, not a scanner.
 - Server links are matched from the terminal title's URL when present, else
   from the listening port.
+- The **Markdown** button records the focused terminal, tab and folder in
+  `~/.config/herdr-app/markdown-preview-request.json` and runs
+  `markdown-preview.toggle`. That opens the review on this tab, or closes it if
+  it is already showing there. Where the layout has no controller block it
+  falls back to `mod.open`.
 
 ## Built from
 
 `gpui-kit`, `gpui-base`, and `herdr` (`agents`, `terminals`, `panes`, `spaces`,
-`run`, `theme`, `shared`, `exec`). Commands: `pane.focus`, `terminal.peek`,
+`run`, `theme`, `shared`, `exec`, `focused`, `layout`, `appHome`,
+`readTextFile`, `writeTextFile`). Commands: `pane.focus`, `terminal.peek`,
 `space.new`, `layout.show`/`layout.hide`/`layout.select`, `app.palette`,
-`mod.open` (`branch-cleanup`, `new-task`, `picker`, `new-menu`), `overlay` via
-the app. Programs: `lsof -nP -iTCP -sTCP:LISTEN -F pcn`, `ps -axo pid=,ppid=`,
+`mod.open` (`branch-cleanup`, `new-task`, `picker`, `new-menu`,
+`markdown-preview`), `markdown-preview.toggle`, `overlay` via the app.
+Programs: `lsof -nP -iTCP -sTCP:LISTEN -F pcn`, `ps -axo pid=,ppid=`,
 `open <url>`.
 
 ## Watch out

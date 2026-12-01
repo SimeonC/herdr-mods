@@ -123,6 +123,19 @@
           "auto": true
         }
       }
+    },
+    {
+      "id": "markdown-preview-cache",
+      "type": "block",
+      "size": {
+        "px": 0
+      },
+      "content": {
+        "mod": "markdown-preview",
+        "props": {
+          "controller": true
+        }
+      }
     }
   ]
 }

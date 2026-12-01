@@ -13,8 +13,10 @@ new-task/           mods/new-task/       the ⌘T New Task dialog
   keys.json                               cmd-t
 branch-cleanup/     mods/branch-cleanup/ merged/closed/stale branch cleanup
   keys.json                               cmd-shift-b
+markdown-preview/   mods/markdown-preview/ rendered review of changed Markdown
 tasks/              layouts/tasks.json   main without the sidebar, with the bar
 skills/herdr-tasks/                       a Claude skill for editing tasks.json
+skills/markdown-preview/                  a Claude skill that opens the preview
 ```
 
 ## Install
@@ -31,7 +33,7 @@ replaces is backed up under `~/.config/herdr-app/backups/`.
 Then check the mods and switch layout:
 
 ```sh
-for m in agent-bar new-task branch-cleanup; do
+for m in agent-bar new-task branch-cleanup markdown-preview; do
   herdr-app check ~/.config/herdr-app/mods/$m
 done
 herdr-app do layout.switch --name tasks
@@ -59,6 +61,28 @@ The New Task dialog's chips are plain JSON in
 global tasks. The `herdr-tasks` skill (installed with `install.sh`) tells an
 agent the format and the safe way to add one; you can also add tasks from the
 dialog's **+ Task** form.
+
+## Markdown review
+
+`markdown-preview` is a floating Herdr window over the session. It lists the
+Git-changed Markdown files in the checkout, renders the selected file, and lets
+you select text to add line-anchored comments across several files. **Send
+review** pastes the grouped comments into the Claude terminal that opened it
+and presses Enter.
+
+Ask Claude to "show the markdown preview" (the `markdown-preview` skill writes
+the request and opens it), click the agent bar's **Markdown** button, or run it
+directly:
+
+```sh
+herdr-app do markdown-preview.open
+```
+
+The window is pinned to the Herdr tab that invoked it: switching to a tab with
+no preview closes it, and switching back reopens it. The zero-height controller
+that does this is in the `tasks` layout; `mod.open --name markdown-preview`
+still opens the window from any layout, but without the reopen-on-return
+controller.
 
 ## Notes
 

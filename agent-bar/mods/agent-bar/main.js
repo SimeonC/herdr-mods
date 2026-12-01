@@ -6,6 +6,7 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
   agents, terminals, panes, spaces, run, theme, openOverlay, setAgentOrder,
   keys, window as win, exec, notify, checking, layout, shared, focused,
+  appHome, readTextFile, writeTextFile,
 } from "herdr";
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
@@ -96,6 +97,18 @@ function find(node, id) {
     if (found) return found;
   }
   return null;
+}
+
+// The markdown-preview mod's zero-height controller block, wherever the layout
+// puts it. Without it the button opens the overlay directly.
+function hasMarkdownController(node) {
+  if (!node || typeof node !== "object") return false;
+  const content = node.content;
+  if (content?.mod === "markdown-preview" && content?.props?.controller) return true;
+  for (const child of node.children ?? []) {
+    if (hasMarkdownController(child)) return true;
+  }
+  return false;
 }
 
 function togglePanel() {
@@ -269,6 +282,36 @@ export default class AgentBar extends View {
   openLink(url) {
     exec("open", [url], { timeout: 5000 })
       .catch(() => notify({ title: "Could not open link", body: url, level: "error" }));
+  }
+
+  // Record this terminal's tab for the preview, then let its controller open or
+  // close the window. Falls back to mod.open where the layout has no controller.
+  async openMarkdownPreview(focus) {
+    const f = focus ?? focused();
+    const request = {
+      terminal: f?.terminal ?? null,
+      tab: f?.tab ?? null,
+      folder: f?.cwd ?? null,
+      focus: true,
+      at: Date.now() / 1000,
+    };
+    const path = `${appHome()}/markdown-preview-request.json`;
+    let previous = null;
+    try {
+      previous = await readTextFile(path);
+    } catch {}
+    try {
+      await writeTextFile(path, JSON.stringify(request), previous);
+    } catch (error) {
+      notify({
+        title: "Markdown review",
+        body: `Could not write the request: ${error?.message ?? error}`,
+        level: "error",
+      });
+      return;
+    }
+    if (hasMarkdownController(layout())) run("markdown-preview.toggle");
+    else run("mod.open", { name: "markdown-preview" });
   }
 
   serverChip(t, s) {
@@ -706,6 +749,22 @@ export default class AgentBar extends View {
       .child(div().text_size(11.5).font_medium().text_color(t.solid_foreground).child("New Task"))
       .when(Boolean(hint), (el) => el.child(div().text_size(9.5).text_color(t.solid_foreground).child(hint)));
 
+    const markdownButton = own(h_flex())
+      .id("ab-markdown")
+      .h(24)
+      .pl(6)
+      .pr(8)
+      .gap(4)
+      .rounded(6)
+      .bg(t.raised)
+      .items_center()
+      .cursor_pointer()
+      .hover((el) => el.bg(t.hover))
+      .tooltip("Review the changed Markdown in this tab")
+      .on_click(() => void this.openMarkdownPreview(focus))
+      .child(svg("mods/agent-bar/markdown.svg").size(12).flex_none().text_color(t.muted))
+      .child(div().text_size(10.5).text_color(t.muted).child("Markdown"));
+
     const header = h_flex()
       .h(34)
       .px(8)
@@ -754,6 +813,7 @@ export default class AgentBar extends View {
       .child(div().text_size(10.5).text_color(t.dim).child(`${all.length} ${all.length === 1 ? "agent" : "agents"}`))
       .when(shells.length > 0, (el) => el.child(div().text_size(10.5).text_color(t.dim).child(`${shells.length} ${shells.length === 1 ? "shell" : "shells"}`)))
       .when(standalone.length > 0, (el) => el.child(div().text_size(10.5).text_color(t.dim).child(`${standalone.length} ${standalone.length === 1 ? "server" : "servers"}`)))
+      .child(markdownButton)
       .child(iconButton("ab-files", "files", togglePanel, "Files"))
       .child(iconButton("ab-palette", "command", () => run("app.palette"), "Commands"))
       .child(iconButton("ab-plus", "plus", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }), "New tab or agent"));
