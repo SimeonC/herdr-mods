@@ -494,6 +494,21 @@ function projectRow(p, groupTitle, main = false) {
   };
 }
 
+/// The index of the group header above `index`, or -1 when the row has none.
+function groupHead(rows, index) {
+  for (let i = index; i >= 0; i--) {
+    if (rows[i].kind === "head") return rows[i].group ? i : -1;
+  }
+  return -1;
+}
+
+/// A row's height, matching the sizes `row()` gives each kind.
+function rowHeight(r) {
+  if (r.kind === "head") return r.group ? 42 : 28;
+  if (r.kind === "manual") return 40;
+  return 44;
+}
+
 export default class NewTask extends View {
   init(_props, cx) {
     this.background = !props()?.overlay;
@@ -518,6 +533,7 @@ export default class NewTask extends View {
     this.composerFocus = false;
     this.runStop = null;
     this.scroll = ScrollHandle.new();
+    this.snapToGroup = false;
     this.baseOpen = false;
     this.baseBranches = [];
     this.baseAt = 0;
@@ -1516,7 +1532,21 @@ export default class NewTask extends View {
     this.at = Math.max(0, Math.min(this.at, pickable.length - 1));
     const sel = pickable[this.at];
     const selIndex = rows.indexOf(sel);
-    if (selIndex >= 0) this.scroll.scroll_to_item(selIndex);
+    if (selIndex >= 0) {
+      let target = selIndex;
+      // Entering another group snaps to its header, unless the group is too
+      // tall to keep the selection on screen under it.
+      if (this.snapToGroup) {
+        const head = groupHead(rows, selIndex);
+        if (head >= 0) {
+          let span = 0;
+          for (let i = head; i <= selIndex; i++) span += rowHeight(rows[i]);
+          if (span <= this.scroll.viewport_size().height) target = head;
+        }
+      }
+      this.snapToGroup = false;
+      this.scroll.scroll_to_item(target);
+    }
     const baseRows = this.baseOpen ? this.baseOptions() : [];
     if (this.baseOpen) {
       this.baseAt = Math.max(0, Math.min(this.baseAt, baseRows.length - 1));
@@ -1964,9 +1994,17 @@ export default class NewTask extends View {
             return;
           }
           if (!pickable.length) return;
+          const from = this.at;
+          const before = groupHead(rows, rows.indexOf(pickable[from]));
           this.at = k === "down"
             ? (this.at + 1) % pickable.length
             : (this.at + pickable.length - 1) % pickable.length;
+          // Going up into another group reveals its header (the item sits below
+          // it); going down the header is already just above the item. A wrap
+          // from the top jumps down the list, so it keeps the item in view.
+          const after = groupHead(rows, rows.indexOf(pickable[this.at]));
+          const wrap = k === "up" && from === 0;
+          this.snapToGroup = k === "up" && !wrap && after >= 0 && after !== before;
           cx.stop_propagation();
           cx.notify();
         }
