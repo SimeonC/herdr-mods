@@ -6,7 +6,7 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
   agents, terminals, panes, spaces, run, theme, openOverlay, setAgentOrder,
   keys, window as win, exec, notify, checking, layout, shared, focused,
-  appHome, readTextFile, writeTextFile,
+  knownAgents, nextCommand, appHome, readTextFile, writeTextFile,
 } from "herdr";
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
@@ -256,6 +256,35 @@ export default class AgentBar extends View {
     cx.timer.every(4000, (cx) => this.scan(cx));
     // The first frame has no viewport yet; redraw once it has one.
     cx.timer.after(120, (cx) => cx.notify());
+    // The Claude button needs the agent's own argv and icon.
+    cx.spawn(async (cx) => {
+      try {
+        const list = await knownAgents({});
+        this.agent = list.find((a) => a.key === "claude" && a.installed) ?? null;
+        cx.notify();
+      } catch {}
+    });
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command === "newClaude") this.newClaude();
+        cx.notify();
+      }
+    });
+  }
+
+  /// A new Claude session in the focused folder: a tab in the space already
+  /// showing it, like the agent rows in Herdr's own New menu.
+  newClaude() {
+    const space = spaces().find((s) => s.active);
+    const args = {
+      name: this.agent?.name ?? "Claude",
+      space: space?.id,
+      argv: this.agent?.run ?? ["claude"],
+    };
+    const folder = focused()?.cwd;
+    if (folder) args.folder = folder;
+    run("tab.new", args);
   }
 
   scan(cx) {
@@ -516,7 +545,6 @@ export default class AgentBar extends View {
       return out;
     };
 
-    const active = spaces().find((s) => s.active);
     const needs = all.filter((a) => a.status === "blocked").length;
     const cleanup = shared("branch-cleanup") ?? {};
     const cleanupTotal = Number(cleanup.total) || 0;
@@ -693,23 +721,6 @@ export default class AgentBar extends View {
         .on_click(onClick)
         .child(svg(`mods/agent-bar/${name}.svg`).size(14));
 
-    const spacePill = own(h_flex())
-      .id("ab-space")
-      .h(26)
-      .pl(8)
-      .pr(10)
-      .gap(6)
-      .rounded(6)
-      .bg(t.raised)
-      .items_center()
-      .cursor_pointer()
-      .hover((el) => el.bg(t.hover))
-      .tooltip("Switch space")
-      .on_click(() => openOverlay({ mod: "picker", kind: "popup", at: "top", offset: 40, width: 640, height: 0.8 }))
-      .child(svg("mods/agent-bar/stack.svg").size(13).flex_none().text_color(t.muted))
-      .child(div().max_w(200).truncate().text_size(12).font_medium().text_color(t.foreground).child(active?.name ?? "No space"))
-      .when(Boolean(active?.machine), (el) => el.child(div().text_size(9.5).text_color(t.dim).child(active.machine)));
-
     const here = focused()?.cwd ?? null;
     const hereName = here ? here.replace(/\/+$/, "").split("/").pop() : null;
     const termHint = shortcut("space.new");
@@ -749,6 +760,26 @@ export default class AgentBar extends View {
       .child(div().text_size(11.5).font_medium().text_color(t.solid_foreground).child("New Task"))
       .when(Boolean(hint), (el) => el.child(div().text_size(9.5).text_color(t.solid_foreground).child(hint)));
 
+    const claudeHint = shortcut("agent-bar.newClaude");
+    const claudeIcon = icon(this.agent, 12, t.muted);
+    const newClaude = own(h_flex())
+      .id("ab-claude")
+      .h(26)
+      .pl(7)
+      .pr(9)
+      .gap(5)
+      .rounded(6)
+      .bg(t.raised)
+      .items_center()
+      .cursor_pointer()
+      .hover((el) => el.bg(t.hover))
+      .tooltip(here ? `New Claude session in ${here}` : "New Claude session")
+      .on_click(() => this.newClaude())
+      .when(Boolean(claudeIcon), (el) => el.child(claudeIcon))
+      .when(!claudeIcon, (el) => el.child(svg("mods/agent-bar/plus.svg").size(11).flex_none().text_color(t.muted)))
+      .child(div().text_size(11.5).text_color(t.muted).child("New Claude Session"))
+      .when(Boolean(claudeHint), (el) => el.child(div().text_size(9.5).text_color(t.dim).child(claudeHint)));
+
     const markdownButton = own(h_flex())
       .id("ab-markdown")
       .h(24)
@@ -771,8 +802,8 @@ export default class AgentBar extends View {
       .gap(7)
       .items_center()
       .when(w.platform === "macos" && w.titlebar === "none" && !w.fullscreen, (el) => el.pl(72))
-      .child(spacePill)
       .child(newTask)
+      .child(newClaude)
       .child(openTerminal)
       .child(div().flex_1())
       .when(cleaningCount > 0, (el) => el.child(

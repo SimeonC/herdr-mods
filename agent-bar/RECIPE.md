@@ -14,10 +14,11 @@ the `tasks` item in this repo is a complete layout that uses it.
 
 One bar, top to bottom:
 
-- **Header, 34px.** A space pill (stack icon, space name, machine) that opens
-  Herdr's picker; a solid **New Task** button (⌘T) that opens `new-task`; an
-  **Open Terminal in &lt;folder&gt;** button (⌘N) that runs `space.new` in the
-  focused terminal's folder; then, right-aligned, `Cleaning N…` or `N to clean`
+- **Header, 34px.** A solid **New Task** button (⌘T) that opens `new-task`; a
+  **New Claude Session** button (⌘⇧T) that opens a Claude tab in the focused
+  folder, in the space already showing it; an **Open Terminal in &lt;folder&gt;**
+  button (⌘N) that runs `space.new` in the focused terminal's folder; then,
+  right-aligned, `Cleaning N…` or `N to clean`
   (opens `branch-cleanup`), `N needs you` (blocked agents), agent/shell/server
   counts, a **Markdown** button (opens the Markdown review for the focused tab),
   and three icon buttons: Files (toggles the right-hand panel), Commands
@@ -44,6 +45,10 @@ One bar, top to bottom:
   to map listening ports to terminals and to build the parent chain.
 - Clicking a card focuses its pane (`pane.focus`), or peeks a terminal with no
   pane (`terminal.peek`). Sub-rows behave the same way.
+- **New Claude Session** looks the agent up with `knownAgents()` (icon and
+  `run` argv), then runs `tab.new` in the active space at the focused cwd. The
+  key binding is `"cmd-shift-t": "agent-bar.newClaude"` in keys.json, delivered
+  through `nextCommand()`; without one it falls back to `claude` on `PATH`.
 - The cleanup pill reads `shared("branch-cleanup")` counts written by the
   `branch-cleanup` mod; it is a summary, not a scanner.
 - Server links are matched from the terminal title's URL when present, else
@@ -57,11 +62,12 @@ One bar, top to bottom:
 ## Built from
 
 `gpui-kit`, `gpui-base`, and `herdr` (`agents`, `terminals`, `panes`, `spaces`,
-`run`, `theme`, `shared`, `exec`, `focused`, `layout`, `appHome`,
-`readTextFile`, `writeTextFile`). Commands: `pane.focus`, `terminal.peek`,
-`space.new`, `layout.show`/`layout.hide`/`layout.select`, `app.palette`,
-`mod.open` (`branch-cleanup`, `new-task`, `picker`, `new-menu`,
-`markdown-preview`), `markdown-preview.toggle`, `overlay` via the app.
+`run`, `theme`, `shared`, `exec`, `focused`, `layout`, `knownAgents`,
+`nextCommand`, `appHome`, `readTextFile`, `writeTextFile`). Commands:
+`pane.focus`, `terminal.peek`, `space.new`, `tab.new`,
+`layout.show`/`layout.hide`/`layout.select`, `app.palette`,
+`mod.open` (`branch-cleanup`, `new-task`, `new-menu`, `markdown-preview`),
+`markdown-preview.toggle`, `overlay` via the app.
 Programs: `lsof -nP -iTCP -sTCP:LISTEN -F pcn`, `ps -axo pid=,ppid=`,
 `open <url>`.
 
@@ -82,5 +88,5 @@ Programs: `lsof -nP -iTCP -sTCP:LISTEN -F pcn`, `ps -axo pid=,ppid=`,
   it focuses that pane.
 - Starting a local server in a terminal adds a server chip; its ↗ opens the URL
   and the chip focuses the terminal.
-- ⌘T opens New Task, ⌘N opens a terminal in the focused folder, the Files button
-  toggles the right-hand panel.
+- ⌘T opens New Task, ⌘⇧T opens a Claude tab in the focused folder, ⌘N opens a
+  terminal in the focused folder, the Files button toggles the right-hand panel.
