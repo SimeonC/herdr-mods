@@ -46,9 +46,14 @@ One bar, top to bottom:
 - Clicking a card focuses its pane (`pane.focus`), or peeks a terminal with no
   pane (`terminal.peek`). Sub-rows behave the same way.
 - **New Claude Session** looks the agent up with `knownAgents()` (icon and
-  `run` argv), then runs `tab.new` in the active space at the focused cwd. The
-  key binding is `"cmd-shift-t": "agent-bar.newClaude"` in keys.json, delivered
-  through `nextCommand()`; without one it falls back to `claude` on `PATH`.
+  `run` argv), then starts a labelled core terminal in the active space at the
+  focused cwd (`hc run --keep --label herdr.space=… --label herdr.tab=…`), so
+  Herdr shows it as a tab and closes it when Claude exits. The agent runs as
+  `fish -lic 'exec $argv[2..]' fish <agent>`, and the tab is renamed once Herdr
+  has adopted it. `tab.new` is avoided because it wraps the program in a login
+  shell that stays open at a prompt. The key binding is
+  `"cmd-shift-t": "agent-bar.newClaude"` in keys.json, delivered through
+  `nextCommand()`; without one it falls back to `claude` on `PATH`.
 - The cleanup pill reads `shared("branch-cleanup")` counts written by the
   `branch-cleanup` mod; it is a summary, not a scanner.
 - Server links are matched from the terminal title's URL when present, else
@@ -63,12 +68,12 @@ One bar, top to bottom:
 
 `gpui-kit`, `gpui-base`, and `herdr` (`agents`, `terminals`, `panes`, `spaces`,
 `run`, `theme`, `shared`, `exec`, `focused`, `layout`, `knownAgents`,
-`nextCommand`, `appHome`, `readTextFile`, `writeTextFile`). Commands:
-`pane.focus`, `terminal.peek`, `space.new`, `tab.new`,
+`nextCommand`, `appHome`, `readTextFile`, `writeTextFile`, `hc`). Commands:
+`pane.focus`, `terminal.peek`, `space.new`, `tab.rename`,
 `layout.show`/`layout.hide`/`layout.select`, `app.palette`,
 `mod.open` (`branch-cleanup`, `new-task`, `new-menu`, `markdown-preview`),
 `markdown-preview.toggle`, `overlay` via the app.
-Programs: `lsof -nP -iTCP -sTCP:LISTEN -F pcn`, `ps -axo pid=,ppid=`,
+Programs: `hc run`, `lsof -nP -iTCP -sTCP:LISTEN -F pcn`, `ps -axo pid=,ppid=`,
 `open <url>`.
 
 ## Watch out

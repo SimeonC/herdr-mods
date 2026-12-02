@@ -6,8 +6,15 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
   agents, terminals, panes, spaces, run, theme, openOverlay, setAgentOrder,
   keys, window as win, exec, notify, checking, layout, shared, focused,
-  knownAgents, nextCommand, appHome, readTextFile, writeTextFile,
+  knownAgents, nextCommand, appHome, readTextFile, writeTextFile, hc,
 } from "herdr";
+
+const randomId = (prefix) =>
+  prefix + Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+
+// exec replaces the login shell, so the login profile loads but the terminal
+// ends with the agent rather than a shell.
+const agentCommand = (argv) => ["fish", "-lic", "exec $argv[2..]", "fish", ...argv];
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 
@@ -267,24 +274,46 @@ export default class AgentBar extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
-        if (command === "newClaude") this.newClaude();
+        if (command === "newClaude") this.newClaude(cx);
         cx.notify();
       }
     });
   }
 
-  /// A new Claude session in the focused folder: a tab in the space already
-  /// showing it, like the agent rows in Herdr's own New menu.
-  newClaude() {
+  /// A new Claude session in the focused folder: a labelled core terminal, so
+  /// Herdr shows it as a tab and closes it when Claude exits. `tab.new` would
+  /// wrap the agent in a login shell that stays open at a prompt.
+  newClaude(cx) {
     const space = spaces().find((s) => s.active);
-    const args = {
-      name: this.agent?.name ?? "Claude",
-      space: space?.id,
-      argv: this.agent?.run ?? ["claude"],
-    };
+    const name = this.agent?.name ?? "Claude";
+    const spaceId = space?.id ?? randomId("sp");
+    const tabId = randomId("tb");
     const folder = focused()?.cwd;
-    if (folder) args.folder = folder;
-    run("tab.new", args);
+    const args = [
+      "run", "--bg", "--no-parent", "--keep",
+      "--label", `herdr.space=${spaceId}`,
+      "--label", `herdr.tab=${tabId}`,
+    ];
+    if (folder) args.push("--cwd", folder);
+    args.push("--", ...agentCommand(this.agent?.run ?? ["claude"]));
+    cx.spawn(async (cx) => {
+      const r = await hc(args);
+      if (r.code !== 0) {
+        notify({
+          title: "Could not start Claude",
+          body: (r.stderr || r.stdout || "").trim() || "hc run failed",
+          level: "error",
+        });
+        return;
+      }
+      // Adoption is asynchronous; name the tab once Herdr has it.
+      let shown = false;
+      for (let i = 0; i < 10 && !shown; i++) {
+        if (i) await cx.sleep(100);
+        shown = Boolean(spaces().find((s) => s.id === spaceId)?.tabs.some((t) => t.id === tabId));
+      }
+      if (shown) run("tab.rename", { id: tabId, name });
+    });
   }
 
   scan(cx) {
@@ -774,7 +803,7 @@ export default class AgentBar extends View {
       .cursor_pointer()
       .hover((el) => el.bg(t.hover))
       .tooltip(here ? `New Claude session in ${here}` : "New Claude session")
-      .on_click(() => this.newClaude())
+      .on_click((_e, cx) => this.newClaude(cx))
       .when(Boolean(claudeIcon), (el) => el.child(claudeIcon))
       .when(!claudeIcon, (el) => el.child(svg("mods/agent-bar/plus.svg").size(11).flex_none().text_color(t.muted)))
       .child(div().text_size(11.5).text_color(t.muted).child("New Claude Session"))
