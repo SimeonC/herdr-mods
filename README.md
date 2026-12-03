@@ -8,7 +8,7 @@ Each folder is laid out like `~/.config/herdr-app` and has a `RECIPE.md` (what i
 is, how it behaves, what it assumes):
 
 ```
-agent-bar/          mods/agent-bar/      the strip of agent cards at the top
+agent-bar/          mods/agent-bar/      the agent grid and terminal column at the top
 new-task/           mods/new-task/       the ⌘T New Task dialog
   keys.json                               cmd-t
 branch-cleanup/     mods/branch-cleanup/ merged/closed/stale branch cleanup

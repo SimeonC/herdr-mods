@@ -1,9 +1,9 @@
 # Agent bar
 
-A horizontal strip of agent cards for the top of the window: one card per live
-agent, plus cards for shells and servers that stand on their own, with the
-terminals they spawned nested underneath. Click a card to go to it; server
-chips open their `http://localhost:<port>` in the browser.
+A horizontal strip for the top of the window: a masonry grid of agent cards on
+the left and a compact column of every other live terminal on the right. The two
+scroll independently. Click a card or a terminal row to go to it; a port opens
+its `http://localhost:<port>` in the browser.
 
 **Install:** copy `mods/agent-bar/` into `~/.config/herdr-app/mods/` and run
 `herdr-app check ~/.config/herdr-app/mods/agent-bar`. Put it in a layout as a
@@ -19,32 +19,33 @@ One bar, top to bottom:
   folder, in the space already showing it; an **Open Terminal in &lt;folder&gt;**
   button (⌘N) that runs `space.new` in the focused terminal's folder; then,
   right-aligned, `Cleaning N…` or `N to clean`
-  (opens `branch-cleanup`), `N needs you` (blocked agents), agent/shell/server
+  (opens `branch-cleanup`), `N needs you` (blocked agents), agent and terminal
   counts, a **Markdown** button (opens the Markdown review for the focused tab),
   and three icon buttons: Files (toggles the right-hand panel), Commands
   (command palette), plus (Herdr's new-tab menu).
-- **Card grid.** Cards are 232px wide on a fixed 26px row unit (a plain card is
-  two units; a card with a link, servers or sub-rows spans more), packed densely
-  into as many columns as fit, in a vertical scroll area.
-- **A card.** Rounded 10, 1px border (`accent` when focused), status glyph and
+- **Agent grid, left.** Cards are 232px wide on a fixed 26px row unit (a plain
+  card is two units; a card with a linked parent spans more), packed densely
+  into as many columns as fit, in its own vertical scroll area. A card is
+  rounded 9, has a 1px border (`accent` when focused), the status glyph and
   agent name, the space/tab it lives in, the repo group it belongs to (derived
   from the pane's cwd: the segment after `.worktrees/` or `Development/`), and
-  a link to its parent when it has one. A card with listening TCP servers shows
-  a chip per server: click focuses the terminal, the ↗ opens
-  `http://localhost:<port>`. Live terminals whose parent chain reaches a card
-  are sub-rows (`├─`/`└─`) inside it; a transient child with no pane peeks on
-  click, and one kept as a tab becomes its own card after its parent.
-- **Shell and server cards.** A live terminal with no agent that stands alone
-  (its own tab/space, or no live ancestor) gets a Shell card; a standalone
-  server process gets its own card.
+  a link to its parent when it has one.
+- **Terminal column, right.** A fixed 300px column with its own scroll. One row
+  per live terminal that is not an agent: status glyph, program icon and the
+  folder name (its pane's cwd, truncated with an ellipsis). Below that, any
+  listening TCP ports in a fixed two-column grid; each port label truncates with
+  an ellipsis, clicking the port focuses its terminal, and the ↗ opens the URL.
+  Rows follow space and tab order.
 
 ## How it behaves
 
 - Status comes from Herdr's agent state; blocked outranks done, working, idle.
 - The bar rescans on a timer and after its own actions. It runs `lsof` and `ps`
   to map listening ports to terminals and to build the parent chain.
-- Clicking a card focuses its pane (`pane.focus`), or peeks a terminal with no
-  pane (`terminal.peek`). Sub-rows behave the same way.
+- Clicking a card or a terminal row focuses its pane (`pane.focus`), or peeks a
+  terminal with no pane (`terminal.peek`). Ports belong to the terminal that
+  listens, so they show on that terminal's row; a terminal started by an agent
+  appears in the column like any other.
 - **New Claude Session** looks the agent up with `knownAgents()` (icon and
   `run` argv), then starts a labelled core terminal in the active space at the
   focused cwd (`hc run --keep --label herdr.space=… --label herdr.tab=…`), so
@@ -84,14 +85,18 @@ Programs: `hc run`, `lsof -nP -iTCP -sTCP:LISTEN -F pcn`, `ps -axo pid=,ppid=`,
   port or parent data.
 - Repo grouping is a path heuristic (`.worktrees/<repo>/` or `Development/<repo>`);
   a checkout elsewhere groups by its folder name or not at all.
-- A terminal whose title has no URL and no listening port shows no link.
+- A terminal whose title has no URL and no listening port shows no port row.
+- The column is fixed at 300px; the grid's column count follows the space left
+  of it.
 
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/agent-bar` passes.
-- With an agent running, a card appears with its name and space/tab; clicking
-  it focuses that pane.
-- Starting a local server in a terminal adds a server chip; its ↗ opens the URL
-  and the chip focuses the terminal.
+- With an agent running, a card appears in the left grid with its name and
+  space/tab; clicking it focuses that pane.
+- A shell appears in the right column with its folder name. Starting a local
+  server in it adds a port to its row; the port focuses the terminal and its ↗
+  opens the URL.
+- Both areas scroll independently.
 - ⌘T opens New Task, ⌘⇧T opens a Claude tab in the focused folder, ⌘N opens a
   terminal in the focused folder, the Files button toggles the right-hand panel.
