@@ -11,6 +11,9 @@ import * as fs from "fs/promises";
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 const DEV_ROOT = () => `${home()}/Development`;
+const CACHE_VERSION = 1;
+// readTextFile caps at 1 MiB; leave room for the rest of the snapshot.
+const MAX_CACHE_BYTES = 900 * 1024;
 
 const own = (el) =>
   el.on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -122,6 +125,34 @@ async function sh(cmd, args, opts = {}) {
   } catch (e) {
     return { ok: false, code: -1, out: "", err: String(e?.message ?? e) };
   }
+}
+
+// A scan cannot work without this call; a failed spawn or timeout must not drop
+// a checkout from the list. A real git answer ("not a repository") is final.
+async function shRetry(cmd, args, opts = {}, attempts = 2) {
+  let last = null;
+  for (let i = 0; i < attempts; i++) {
+    last = await sh(cmd, args, opts);
+    if (last.ok) return last;
+    if (last.code !== -1 || i === attempts - 1) return last;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return last;
+}
+
+// At most `limit` calls in flight, so a folder of checkouts does not spawn
+// hundreds of git processes at once.
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
 }
 
 // projects.json: `main` is the folder of core checkouts (default ~/Development),
@@ -267,10 +298,18 @@ async function scanProjects() {
     }
   }
   const out = [];
-  await Promise.all(dirs.map(async (dir) => {
-    const top = await sh("git", ["-C", dir, "rev-parse", "--show-toplevel"]);
-    if (!top.ok) return;
-    const remotes = await sh("git", ["-C", dir, "remote", "-v"]);
+  const entries = await mapLimit(dirs, 6, async (dir) => {
+    const top = await shRetry("git", ["-C", dir, "rev-parse", "--show-toplevel"]);
+    if (!top.ok) {
+      // Keep a real checkout in the list even when git is briefly unavailable,
+      // so mergeProjects can restore its last good repo; a plain folder stays out.
+      try { await fs.stat(`${dir}/.git`); } catch { return null; }
+      return {
+        path: dir, name: dir.split("/").at(-1), repo: null, remote: "origin",
+        branch: null, base: null, linked: false, mainPath: null,
+      };
+    }
+    const remotes = await shRetry("git", ["-C", dir, "remote", "-v"]);
     let repo = null, remote = null;
     for (const line of remotes.out.split("\n")) {
       const [name, url] = line.split(/\s+/);
@@ -306,8 +345,9 @@ async function scanProjects() {
       const names = localBranches.out.split("\n").map((l) => l.trim().replace(/^\* /, "")).filter(Boolean);
       base = names[0] ?? "main";
     }
-    out.push({ path: topPath, name: dir.split("/").at(-1), repo, remote, branch: branch.ok ? branch.out : null, base, linked, mainPath });
-  }));
+    return { path: topPath, name: dir.split("/").at(-1), repo, remote, branch: branch.ok ? branch.out : null, base, linked, mainPath };
+  });
+  for (const entry of entries) if (entry) out.push(entry);
   // Keep a linked worktree only when its main checkout is outside the scan root.
   const paths = new Set(out.map((p) => p.path));
   return out
@@ -315,21 +355,76 @@ async function scanProjects() {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-async function scanWorktrees(projects) {
+// A scan can fail for one checkout (git busy, a timeout) or a folder listing
+// can miss one. Keep the last good identity instead of dropping the repo or
+// turning it into "not checked out"; a folder that is really gone drops out.
+async function mergeProjects(previous, next) {
+  const before = new Map((previous ?? []).map((p) => [p.path, p]));
   const out = [];
   const seen = new Set();
+  for (const p of next ?? []) {
+    const prev = before.get(p.path);
+    seen.add(p.path);
+    out.push(prev ? {
+      ...prev,
+      ...p,
+      repo: p.repo ?? prev.repo ?? null,
+      remote: p.remote ?? prev.remote ?? "origin",
+      base: p.base ?? prev.base ?? null,
+      branch: p.branch ?? prev.branch ?? null,
+      linked: p.linked ?? prev.linked ?? false,
+      mainPath: p.mainPath ?? prev.mainPath ?? null,
+    } : p);
+  }
+  for (const [path, prev] of before) {
+    if (seen.has(path) || !prev.repo) continue;
+    try {
+      await fs.stat(`${path}/.git`);
+      out.push(prev);
+    } catch {}
+  }
+  return out;
+}
+
+// One entry per worktree path; `next` wins over `previous`.
+function mergeWorktrees(previous, next) {
+  const byPath = new Map();
+  for (const w of previous ?? []) byPath.set(w.path, w);
+  for (const w of next ?? []) byPath.set(w.path, w);
+  return [...byPath.values()];
+}
+
+async function scanWorktrees(projects, previous = []) {
+  const out = [];
+  const seen = new Set();
+  const priorByMain = new Map();
+  for (const w of previous ?? []) {
+    if (!w.mainPath) continue;
+    if (!priorByMain.has(w.mainPath)) priorByMain.set(w.mainPath, []);
+    priorByMain.get(w.mainPath).push(w);
+  }
   await Promise.all(projects.map(async (p) => {
     const r = await sh("git", ["-C", p.path, "worktree", "list", "--porcelain"]);
-    if (!r.ok) return;
-    for (const block of r.out.split(/\n\n+/)) {
-      const lines = block.split("\n");
-      const path = lines.find((l) => l.startsWith("worktree "))?.slice(9);
-      if (!path || lines.includes("bare") || lines.some((l) => l.startsWith("prunable"))) continue;
-      const branch = lines.find((l) => l.startsWith("branch "))?.slice(7).replace(/^refs\/heads\//, "") ?? null;
-      const key = `${p.repo ?? p.name}\u0000${path}`;
+    const entries = [];
+    if (r.ok) {
+      for (const block of r.out.split(/\n\n+/)) {
+        const lines = block.split("\n");
+        const path = lines.find((l) => l.startsWith("worktree "))?.slice(9);
+        if (!path || lines.includes("bare") || lines.some((l) => l.startsWith("prunable"))) continue;
+        const branch = lines.find((l) => l.startsWith("branch "))?.slice(7).replace(/^refs\/heads\//, "") ?? null;
+        entries.push({ path, branch, repo: p.repo, repoName: p.name, main: path === p.path, mainPath: p.path });
+      }
+    } else {
+      // Keep the last good worktrees for this checkout while git is unavailable.
+      for (const w of priorByMain.get(p.path) ?? []) {
+        entries.push({ ...w, repo: p.repo ?? w.repo, repoName: p.name });
+      }
+    }
+    for (const w of entries) {
+      const key = `${p.repo ?? p.name}\u0000${w.path}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ path, branch, repo: p.repo, repoName: p.name, main: path === p.path, mainPath: p.path });
+      out.push(w);
     }
   }));
   return out;
@@ -340,7 +435,7 @@ async function ghSearch(args) {
     "search", "prs", ...args,
     "--json", "number,title,repository,url,updatedAt,isDraft", "--limit", "100",
   ], { timeout: 30000 });
-  if (!r.ok) return [];
+  if (!r.ok) return null;
   try {
     return JSON.parse(r.out).map((pr) => ({
       number: pr.number,
@@ -354,7 +449,7 @@ async function ghSearch(args) {
       mine: true,
     }));
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -362,6 +457,7 @@ async function ghSearch(args) {
 async function localPrs(projects) {
   const repos = [...new Set(projects.map((p) => p.repo).filter(Boolean))];
   const out = [];
+  const failed = new Set();
   let next = 0;
   async function worker() {
     while (next < repos.length) {
@@ -370,7 +466,7 @@ async function localPrs(projects) {
         "pr", "list", "--repo", repo, "--state", "open",
         "--json", "number,title,headRefName,url,updatedAt,isDraft", "--limit", "50",
       ], { timeout: 30000 });
-      if (!r.ok) continue;
+      if (!r.ok) { failed.add(repo); continue; }
       try {
         for (const pr of JSON.parse(r.out)) {
           out.push({
@@ -385,11 +481,13 @@ async function localPrs(projects) {
             mine: false,
           });
         }
-      } catch {}
+      } catch {
+        failed.add(repo);
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, repos.length) }, worker));
-  return out;
+  return { prs: out, failed };
 }
 
 function mergePrs(...lists) {
@@ -507,6 +605,43 @@ function rowHeight(r) {
   if (r.kind === "head") return r.group ? 42 : 28;
   if (r.kind === "manual") return 40;
   return 44;
+}
+
+// The last good scan, on disk, so a restart shows the lists at once instead of
+// waiting for git and gh. shared("new-task.cache") is the same snapshot, but it
+// lives in memory; this copy survives a restart and an unclean exit.
+const cachePath = () => `${appHome()}/new-task-cache.json`;
+
+function cacheBytes(text) {
+  try { return new TextEncoder().encode(text).length; } catch { return text.length; }
+}
+
+async function readDiskCache() {
+  try {
+    const raw = await readTextFile(cachePath());
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!data || !Array.isArray(data.projects) || !Array.isArray(data.worktrees) || !Array.isArray(data.prs)) return null;
+    if (data.v != null && data.v !== CACHE_VERSION) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function writeDiskCache(data) {
+  const text = `${JSON.stringify(data)}\n`;
+  let expected = null;
+  try { expected = await readTextFile(cachePath()); } catch {}
+  // writeTextFile rejects a stale snapshot; reread and retry once.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await writeTextFile(cachePath(), text, expected);
+      return;
+    } catch {
+      try { expected = await readTextFile(cachePath()); } catch { expected = null; }
+    }
+  }
 }
 
 export default class NewTask extends View {
@@ -633,15 +768,15 @@ export default class NewTask extends View {
 
     this.core = [];
     const cache = shared("new-task.cache");
-    if (cache?.projects && cache?.worktrees && cache?.prs) {
-      this.projects = cache.projects;
-      this.worktrees = cache.worktrees;
-      this.prs = cache.prs;
-      this.tasks = cache.tasks ?? {};
-      this.cachedAt = cache.at;
-      this.link();
-      this.loading = false;
-    }
+    if (cache?.projects && cache?.worktrees && cache?.prs) this.applyCache(cache);
+    // The file copy can be newer than shared state (or the only copy after a
+    // restart); show it until the fresh scan lands.
+    cx.spawn(async (cx) => {
+      const disk = await readDiskCache();
+      if (!disk || !Number.isFinite(disk.at) || disk.at <= (this.cachedAt ?? 0)) return;
+      this.applyCache(disk);
+      cx.notify();
+    });
     cx.spawn(async (cx) => {
       await this.loadTasks();
       cx.notify();
@@ -671,6 +806,35 @@ export default class NewTask extends View {
     this.closed = true;
     const id = props()?.overlay;
     if (id) closeOverlay(id);
+  }
+
+  /// Show a cached scan (shared state or the disk file) without waiting for git.
+  applyCache(cache) {
+    if (!cache?.projects || !cache?.worktrees || !cache?.prs) return false;
+    if (cache.v != null && cache.v !== CACHE_VERSION) return false;
+    this.projects = cache.projects;
+    this.worktrees = cache.worktrees;
+    this.prs = cache.prs;
+    if (cache.tasks && typeof cache.tasks === "object") this.tasks = cache.tasks;
+    if (Number.isFinite(cache.at)) this.cachedAt = cache.at;
+    this.link();
+    this.loading = false;
+    return true;
+  }
+
+  /// The snapshot both shared state and the disk file hold. PR worktrees are
+  /// rebuilt by link(), so they are left out to keep the file small.
+  cacheSnapshot() {
+    const prs = this.prs.map(({ worktree, ...pr }) => pr);
+    const base = {
+      v: CACHE_VERSION, at: this.cachedAt,
+      projects: this.projects, worktrees: this.worktrees, prs, tasks: this.tasks,
+    };
+    if (cacheBytes(JSON.stringify(base)) <= MAX_CACHE_BYTES) return base;
+    const recent = [...prs]
+      .sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")))
+      .slice(0, 600);
+    return { ...base, prs: recent, trimmed: true };
   }
 
   /// Escape closes the base picker, then the composer (including an open
@@ -760,41 +924,70 @@ export default class NewTask extends View {
       if (index >= 0) this.at = index;
     };
     try {
+      // Start from the last good scan, from disk when shared state is gone (a
+      // restart) or degraded (an older, partial cache), so a partial scan cannot
+      // blank the dialog.
+      const disk = await readDiskCache();
+      if (disk) {
+        if (!this.projects.length) {
+          this.applyCache(disk);
+        } else {
+          this.projects = await mergeProjects(disk.projects, this.projects);
+          if (disk.worktrees?.length) this.worktrees = mergeWorktrees(disk.worktrees, this.worktrees);
+          if (disk.prs?.length) this.prs = mergePrs(disk.prs, this.prs);
+        }
+      }
       const [agentList, projects] = await Promise.all([
         knownAgents({}).catch(() => []),
         scanProjects(),
       ]);
       this.agents = agentList;
-      this.projects = withCore(await applyBaseOverrides(projects, await loadBases()), this.core);
-      this.worktrees = await scanWorktrees(projects);
+      const merged = await mergeProjects(this.projects, projects);
+      this.projects = withCore(await applyBaseOverrides(merged, await loadBases()), this.core);
+      this.worktrees = await scanWorktrees(this.projects, this.worktrees);
       this.loading = false;
       keepSelection();
       cx.notify();
 
+      const previous = this.prs;
       const [mine, assigned] = await Promise.all([
         ghSearch(["--author", "@me", "--state", "open"]),
         ghSearch(["--assignee", "@me", "--state", "open"]),
       ]);
-      this.mineKeys = new Set([...mine, ...assigned].map((pr) => `${pr.repo}#${pr.number}`));
-      this.prs = mergePrs(mine, assigned);
+      const searched = Boolean(mine && assigned);
+      const mineList = mine ?? [];
+      const assignedList = assigned ?? [];
+      this.mineKeys = new Set([...mineList, ...assignedList].map((pr) => `${pr.repo}#${pr.number}`));
+      // Keep the cached branch and checkout for a PR until its repo answers
+      // again, so a slow gh call cannot turn known rows into "no checkout".
+      this.prs = mergePrs(previous, mineList, assignedList);
       this.link();
       keepSelection();
       cx.notify();
 
       const local = await localPrs(this.projects);
-      this.prs = mergePrs(this.prs, local);
-      for (const pr of this.prs) pr.mine = this.mineKeys.has(`${pr.repo}#${pr.number}`);
+      this.prs = mergePrs(this.prs, local.prs);
+      // Drop a cached PR only when every source that could have refreshed it
+      // succeeded; a failed source keeps its last good rows.
+      const fresh = new Set([
+        ...this.mineKeys,
+        ...local.prs.map((pr) => `${pr.repo}#${pr.number}`),
+      ]);
+      const previousMine = new Map(previous.map((pr) => [`${pr.repo}#${pr.number}`, pr.mine]));
+      this.prs = this.prs.filter((pr) => searched
+        || fresh.has(`${pr.repo}#${pr.number}`)
+        || local.failed.has(pr.repo));
+      for (const pr of this.prs) {
+        const key = `${pr.repo}#${pr.number}`;
+        pr.mine = searched ? this.mineKeys.has(key) : (previousMine.get(key) ?? pr.mine);
+      }
       this.link();
       keepSelection();
       this.cachedAt = Date.now();
       if (writeCache) {
-        setShared("new-task.cache", {
-          projects: this.projects,
-          worktrees: this.worktrees,
-          prs: this.prs,
-          tasks: this.tasks,
-          at: this.cachedAt,
-        });
+        const snapshot = this.cacheSnapshot();
+        setShared("new-task.cache", snapshot);
+        await writeDiskCache(snapshot);
       }
       cx.notify();
     } catch (e) {

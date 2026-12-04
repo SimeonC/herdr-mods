@@ -58,6 +58,12 @@ An 880×720 dialog, top to bottom:
 - `bases.json` overrides a new worktree's base branch by GitHub repo, project
   folder or path; a bare name resolves to the remote-tracking branch, else the
   local branch.
+- The last good scan is written to `new-task-cache.json` (and
+  `shared("new-task.cache")`). The dialog opens from it, so a restart shows the
+  PRs, worktrees and projects at once while the fresh scan runs. A refresh
+  merges into that snapshot: a repo whose git or `gh` call fails keeps its last
+  good project, worktrees and PR branch instead of turning into "not checked
+  out". Projects are scanned six at a time and the identity calls retry once.
 
 ## Built from
 
@@ -65,7 +71,8 @@ An 880×720 dialog, top to bottom:
 `props`, `closeOverlay`, `exec`, `hc`, `home`, `appHome`, `readTextFile`,
 `writeTextFile`, `knownAgents`, `shared`, `setShared`). Programs: `gh` (PR
 search, `pr view`), `git` (worktree/branch), `hc` (run). Files read:
-`tasks.json`, `projects.json`, `bases.json`, `settings.json`.
+`tasks.json`, `projects.json`, `bases.json`, `settings.json`,
+`new-task-cache.json`.
 
 ## Watch out
 
@@ -79,7 +86,12 @@ search, `pr view`), `git` (worktree/branch), `hc` (run). Files read:
   needed).
 - A task name longer than 30 characters is truncated with `…` in the chip.
 - The hidden cache block in the `tasks` layout is what keeps the background
-  refresh alive between opens; removing it makes every open start cold.
+  refresh alive between opens. Without it the dialog still opens from
+  `new-task-cache.json`, but the data ages until the dialog's own refresh runs.
+- A partial scan never replaces the cache: `mergeProjects` restores a checkout
+  whose identity call failed, and `scanWorktrees`/`localPrs` keep the previous
+  rows for a repo that did not answer. This is what stops a transient `git`
+  failure from showing every PR as "No checkout".
 
 ## Done when
 

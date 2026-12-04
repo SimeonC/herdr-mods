@@ -183,8 +183,27 @@ async function defaultRef(common) {
   return "";
 }
 
+const PR_LIMIT = 1000;
+const PR_FIELDS = "headRefName,headRefOid,number,state,title,url,isDraft";
+
 function prsKey(slug) {
-  return `branch-cleanup.prs.${slug}`;
+  // v2: OPEN now outranks a historical MERGED/CLOSED PR with the same head ref.
+  return `branch-cleanup.prs.v2.${slug}`;
+}
+
+async function ghPrList(slug, state) {
+  try {
+    const r = await exec(
+      "gh",
+      ["pr", "list", "--repo", slug, "--state", state, "--limit", String(PR_LIMIT),
+        "--json", PR_FIELDS],
+      { timeout: 90000 },
+    );
+    if (r.code !== 0) return null;
+    return JSON.parse(r.stdout);
+  } catch {
+    return null;
+  }
 }
 
 async function prsFor(slug, fresh) {
@@ -195,22 +214,25 @@ async function prsFor(slug, fresh) {
     cached = JSON.parse(localStorage.getItem(key) ?? "null");
   } catch {}
   if (!fresh && cached && Date.now() - cached.at < PR_TTL) return new Map(Object.entries(cached.prs));
-  let raw = null;
-  try {
-    const r = await exec(
-      "gh",
-      ["pr", "list", "--repo", slug, "--state", "all", "--limit", "1000", "--json",
-        "headRefName,headRefOid,number,state,title,url,isDraft"],
-      { timeout: 90000 },
-    );
-    if (r.code === 0) raw = JSON.parse(r.stdout);
-  } catch {}
+  let raw = await ghPrList(slug, "all");
+  if (raw && raw.length >= PR_LIMIT) {
+    // `--limit 1000` returns the newest 1000 PRs, so an older open PR would
+    // look like no PR at all. Ask for every open PR and let it outrank a
+    // historical merged/closed PR with the same head ref name.
+    const open = await ghPrList(slug, "open");
+    if (open) raw = [...raw, ...open];
+  }
   if (!raw) return cached ? new Map(Object.entries(cached.prs)) : new Map();
-  const rank = { MERGED: 3, OPEN: 2, CLOSED: 1 };
+  // OPEN must win over MERGED/CLOSED: a reused branch name keeps its worktree
+  // until the current PR closes. Within a state, the newest PR wins.
+  const rank = { OPEN: 3, MERGED: 2, CLOSED: 1 };
   const best = {};
   for (const pr of raw) {
     if (!pr.headRefName) continue;
-    if (!best[pr.headRefName] || (rank[pr.state] ?? 0) > (rank[best[pr.headRefName].state] ?? 0)) {
+    const prev = best[pr.headRefName];
+    if (!prev) { best[pr.headRefName] = pr; continue; }
+    const diff = (rank[pr.state] ?? 0) - (rank[prev.state] ?? 0);
+    if (diff > 0 || (diff === 0 && (pr.number ?? 0) > (prev.number ?? 0))) {
       best[pr.headRefName] = pr;
     }
   }

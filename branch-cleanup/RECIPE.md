@@ -42,6 +42,12 @@ A 900×720 dialog:
   `pull/<n>/head` once if missing), not remote-tracking refs — after a squash
   merge or a deleted PR branch those make commits look unpushed. Only commits
   beyond the PR head hold a row back.
+- One PR is kept per head branch name. An **open** PR outranks a historical
+  merged/closed PR with the same name, so a reused branch name is never
+  auto-cleaned while its current PR is open. Within a state, the newest PR wins.
+- `gh pr list --limit 1000` returns the newest 1000 PRs; when a repo hits that
+  cap, the scan also asks for every open PR so an older open PR is not mistaken
+  for no PR at all.
 - Auto-clean removes merged, clean worktrees/branches with no age gate. Closed-PR
   branches and unmerged branches/worktrees older than the stale limit are
   reviewed. `backup` branches are kept for the backup limit and then reviewed.
