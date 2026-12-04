@@ -101,6 +101,14 @@ function find(node, id) {
   return null;
 }
 
+// The bar is the last root child when the window is inverted (terminals on top).
+function isInverted(tree) {
+  const children = tree?.children;
+  if (!Array.isArray(children) || !children.length) return false;
+  const index = children.findIndex((child) => child.id === "agentbar");
+  return index > 0 && index === children.length - 1;
+}
+
 // The markdown-preview mod's zero-height controller block, wherever the layout
 // puts it. Without it the button opens the overlay directly.
 function hasMarkdownController(node) {
@@ -694,6 +702,11 @@ export default class AgentBar extends View {
       .child(svg("mods/agent-bar/markdown.svg").size(12).flex_none().text_color(t.muted))
       .child(div().text_size(10.5).text_color(t.muted).child("Markdown"));
 
+    const inverted = isInverted(layout());
+    const invertHint = shortcut("tasks-pane.toggleInvert");
+    const collapseHint = shortcut("tasks-pane.toggleCollapse");
+    const withHint = (text, hint) => (hint ? `${text} (${hint})` : text);
+
     const header = h_flex()
       .h(34)
       .px(8)
@@ -745,6 +758,10 @@ export default class AgentBar extends View {
         return el.child(div().text_size(10.5).text_color(t.dim).child(`${n} ${n === 1 ? "terminal" : "terminals"}`));
       })
       .child(markdownButton)
+      .child(iconButton("ab-flip", "swap-vertical", () => run("tasks-pane.toggleInvert"),
+        withHint(inverted ? "Move the bar to the top" : "Move the bar to the bottom", invertHint)))
+      .child(iconButton("ab-collapse", "collapse", () => run("tasks-pane.toggleCollapse"),
+        withHint("Expand terminal area", collapseHint)))
       .child(iconButton("ab-files", "files", togglePanel, "Files"))
       .child(iconButton("ab-palette", "command", () => run("app.palette"), "Commands"))
       .child(iconButton("ab-plus", "plus", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }), "New tab or agent"));
@@ -772,7 +789,8 @@ export default class AgentBar extends View {
     return v_flex()
       .size_full()
       .bg(t.chrome)
-      .border_b(1)
+      .when(inverted, (el) => el.border_t(1))
+      .when(!inverted, (el) => el.border_b(1))
       .border_color(t.border)
       .child(header)
       .child(

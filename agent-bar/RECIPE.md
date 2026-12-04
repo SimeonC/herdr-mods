@@ -21,8 +21,9 @@ One bar, top to bottom:
   right-aligned, `Cleaning N…` or `N to clean`
   (opens `branch-cleanup`), `N needs you` (blocked agents), agent and terminal
   counts, a **Markdown** button (opens the Markdown review for the focused tab),
-  and three icon buttons: Files (toggles the right-hand panel), Commands
-  (command palette), plus (Herdr's new-tab menu).
+  then five icon buttons: swap-vertical (moves the bar to the other edge,
+  ⌘⇧I), collapse (hides the bar, ⌘⇧F), Files (toggles the right-hand panel),
+  Commands (command palette), plus (Herdr's new-tab menu).
 - **Agent grid, left.** Cards are 232px wide on a fixed 26px row unit (a plain
   card is two units; a card with a linked parent spans more), packed densely
   into as many columns as fit, in its own vertical scroll area. A card is
@@ -59,6 +60,11 @@ One bar, top to bottom:
   `branch-cleanup` mod; it is a summary, not a scanner.
 - Server links are matched from the terminal title's URL when present, else
   from the listening port.
+- **Swap-vertical** and **collapse** hand off to the `tasks-pane` mod with
+  `run("tasks-pane.toggleInvert")` / `run("tasks-pane.toggleCollapse")`, so the
+  always-visible pane header owns the layout edit and the keys still work while
+  the bar is hidden. The bar reads `layout()` only to pick its icon, tooltip and
+  border edge: the border is on top when the bar is the last root child.
 - The **Markdown** button records the focused terminal, tab and folder in
   `~/.config/herdr-app/markdown-preview-request.json` and runs
   `markdown-preview.toggle`. That opens the review on this tab, or closes it if
@@ -100,3 +106,6 @@ Programs: `hc run`, `lsof -nP -iTCP -sTCP:LISTEN -F pcn`, `ps -axo pid=,ppid=`,
 - Both areas scroll independently.
 - ⌘T opens New Task, ⌘⇧T opens a Claude tab in the focused folder, ⌘N opens a
   terminal in the focused folder, the Files button toggles the right-hand panel.
+- The swap-vertical button moves the bar to the bottom of the window and back
+  (⌘⇧I); the collapse button hides the bar and the terminal fills the window
+  (⌘⇧F). The border follows the bar to the new edge.

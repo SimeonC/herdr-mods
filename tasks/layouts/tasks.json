@@ -1,9 +1,5 @@
 {
   "id": "root",
-  "cloned_from": {
-    "name": "main",
-    "version": "0.1.18"
-  },
   "type": "column",
   "titlebar": "none",
   "traffic_lights": [
@@ -57,7 +53,7 @@
               },
               "header": {
                 "content": {
-                  "mod": "pane"
+                  "mod": "tasks-pane"
                 },
                 "height": 30,
                 "position": "top",

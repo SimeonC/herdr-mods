@@ -1,0 +1,6 @@
+{
+  "global": {
+    "cmd-shift-i": "tasks-pane.toggleInvert",
+    "cmd-shift-f": "tasks-pane.toggleCollapse"
+  }
+}

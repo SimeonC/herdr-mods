@@ -15,6 +15,8 @@ branch-cleanup/     mods/branch-cleanup/ merged/closed/stale branch cleanup
   keys.json                               cmd-shift-b
 markdown-preview/   mods/markdown-preview/ rendered review of changed Markdown
 tasks/              layouts/tasks.json   main without the sidebar, with the bar
+  mods/tasks-pane/                        the pane header, with the bar toggle
+  keys.json                               cmd-shift-i, cmd-shift-f
 skills/herdr-tasks/                       a Claude skill for editing tasks.json
 skills/markdown-preview/                  a Claude skill that opens the preview
 ```
@@ -33,13 +35,41 @@ replaces is backed up under `~/.config/herdr-app/backups/`.
 Then check the mods and switch layout:
 
 ```sh
-for m in agent-bar new-task branch-cleanup markdown-preview; do
+for m in agent-bar tasks-pane new-task branch-cleanup markdown-preview; do
   herdr-app check ~/.config/herdr-app/mods/$m
 done
 herdr-app do layout.switch --name tasks
 ```
 
 Herdr hot-reloads mod files, so no restart is needed.
+
+The `tasks` layout has two live layout toggles:
+
+- **⌘⇧I** moves the Agent bar to the bottom and the terminal to the top, or
+  back. The swap-vertical button in the Agent bar header does the same.
+- **⌘⇧F** collapses the Agent bar so only the terminal is left, or brings it
+  back. The collapse button in the Agent bar header and the expand button in
+  the terminal's pane header do the same.
+
+Both are handled by the `tasks-pane` mod, so they keep working while the bar is
+hidden. The order is saved back to `layouts/tasks.json`.
+
+## Dev window
+
+Working on mods in the live window means every save is live. `dev.sh` runs a
+second, isolated Herdr window instead:
+
+```sh
+./dev.sh          # install this repo into the dev home and launch it
+./dev.sh --shot   # also save a screenshot
+```
+
+It uses `HERDR_APP_HOME=~/Development/.herdr-dev` (override with
+`HERDR_DEV_HOME`), seeded from the live config on first run. The dev window
+shares `herdr-core` with the main one, so both see the same terminals and
+spaces, but layouts, keys, mods and settings are separate. It is tinted warm
+with an amber accent and titled **Tasks (dev)** so it is obvious which is
+which. Nothing in `dev.sh` writes to `~/.config/herdr-app`.
 
 ## Editing
 
@@ -86,8 +116,10 @@ controller.
 
 ## Notes
 
-- The `tasks` layout is a clone of Herdr's `main` 0.1.18; clones do not receive
-  Herdr's later changes to `main`.
+- The `tasks` layout is based on Herdr's `main` 0.1.18 but is not a clone
+  (`cloned_from` is absent). Herdr only accepts structural `layout.set` edits
+  on a personal layout, and the ⌘⇧I toggle reorders the root's children at run
+  time; a clone would ignore it. It does not receive later changes to `main`.
 - `install.sh` overwrites mods it installs. Run `./sync.sh` first if you changed
   them in the live config and want to keep it.
 - Mods can run programs (`git`, `gh`, `lsof`, `ps`, `hc`, `open`) — see each
