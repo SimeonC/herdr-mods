@@ -21,22 +21,25 @@ An 880×720 dialog, top to bottom:
 - **Results.** Running sessions list live agents and shells. PRs are the
   authored, assigned and local PRs (`gh` searches). Worktrees are linked
   checkouts not already shown as a space, with the repo group above each.
-  New lists one row per repo: the core checkouts in the main folder
+  New is one flat list with one row per repo and no group headers: the core
+  checkouts in the main folder
   (`projects.json` `main`, default `~/Development`), plus `projects.json`
   roots. Core checkouts are any folder there with a `.git` directory; they are
   listed without running git, so they show at once and stay listed if a git
   call in the scan fails. Until the scan fills in a core project's base, a
   worktree is made from `origin/HEAD` (else `origin/main`, else `main`).
 - **Composer**, revealed when a project is chosen: the agent chip (Claude Code),
-  the project's task chips, **Terminal**, **+ Task**, **+ Ticket** and the
-  **Worktree** toggle. The black chip is the active stop; Enter runs it or
-  opens the form. A **Terminal** run opens a shell in the chosen checkout and
-  its prompt is an optional command to run there. A task with `acceptsTask`
-  shows an **Extra instructions (optional)** field instead.
-- **Worktree** is a remembered toggle: when on, an agent or ticket run first
-  creates a worktree from the project's **From** base (the base row appears
-  under the Run row). It applies to agent and + Ticket runs; task chips and
-  Terminal stay in the main checkout.
+  the project's task chips, **Terminal**, **+ Task** and **+ Ticket**, with the
+  **Worktree** toggle beside that Run group. The black chip is the active stop;
+  Enter runs it or opens the form. A **Terminal** run opens a shell in the
+  chosen checkout and its prompt is an optional command to run there. A task
+  with `acceptsTask` shows an **Extra instructions (optional)** field instead.
+- **Worktree** is a remembered toggle, not a Tab stop: `w` toggles it (a focused
+  text field still gets the letter), and clicking it leaves the Run row's
+  selected stop where it was. When on, an agent or ticket run first creates a
+  worktree from the project's **From** base (the base row appears under the Run
+  row). It applies to agent and + Ticket runs; task chips and Terminal stay in
+  the main checkout.
 - **+ Ticket** replaces the prompt row with a free-form ticket field
   (`DF` or `DF-123`), a **Project** row and a preview of the resolved ticket,
   its status and the branch. The ticket form's project picker takes over the
@@ -65,8 +68,9 @@ An 880×720 dialog, top to bottom:
   person-only tickets). The form resolves as you type; a failed lookup is not
   fatal and the typed text becomes the prompt.
 - A ticket's `repository` picks the project. When it has none, the project the
-  composer was opened from is used, and the **Project** row opens a picker to
-  change it. The picker lists the same checkouts as the New mode, filtered.
+  composer was opened from is used. The **Project** row only appears when the
+  ticket points at a different checkout; it opens a picker listing the same
+  checkouts as the New mode, filtered.
 - Tasks come from `tasks.json`, keyed by project name; `"*"` holds global tasks.
   A task is `{ "name", "command", "requiresPR"?, "acceptsTask"? }`.
 - **+ Task** replaces the prompt row with one command field; Enter or **Add &

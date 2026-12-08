@@ -668,16 +668,15 @@ function worktreeRow(w, groupTitle) {
   };
 }
 
-function projectRow(p, groupTitle, main = false) {
+function projectRow(p, groupTitle) {
   return {
     kind: "project",
     key: `pj:${p.path}`,
-    title: main ? `Start in ${p.name}` : p.name,
+    title: p.name,
     subtitle: `${p.path}${p.repo ? ` · ${p.repo}` : ""}`,
     path: p.path,
     name: p.name,
     repo: p.repo,
-    nested: main,
     search: `${groupTitle} ${p.name} ${p.path} ${p.repo ?? ""}`,
   };
 }
@@ -1084,16 +1083,14 @@ export default class NewTask extends View {
     return this.chosen?.kind === "project";
   }
 
-  /// The Run row: the agent chip, the group's task chips, Terminal, + Task,
-  /// + Ticket and the Worktree toggle, plus the base row when it is on.
+  /// The Run row: the agent chip, the group's task chips, Terminal, + Task and
+  /// + Ticket, plus the base row when it is on. The Worktree toggle is not a
+  /// stop: it sits beside the Run group and `w` toggles it.
   runIds() {
     if (!this.chosen) return [];
     const ids = [...this.actionOptions(), "__terminal", "define"];
     if (this.canTicket()) ids.push("ticket");
-    if (this.canWorktree()) {
-      ids.push("worktree");
-      if (this.worktree) ids.push("base");
-    }
+    if (this.canWorktree() && this.worktree) ids.push("base");
     return ids;
   }
 
@@ -1105,10 +1102,9 @@ export default class NewTask extends View {
     const next = ids[(at + direction + ids.length) % ids.length];
     this.composerFocus = true;
     this.runStop = next;
-    if (!["define", "ticket", "worktree", "base", "message"].includes(next)) this.action = next;
+    if (!["define", "ticket", "base", "message"].includes(next)) this.action = next;
     if (next === "define") { if (cx) this.openDefine(cx); }
     else if (next === "ticket") { if (cx) this.openTicket(cx); }
-    else if (next === "worktree") { if (cx) this.focusWorktree(cx); }
     else if (cx) this.focusPrompt(next, cx);
   }
 
@@ -1512,7 +1508,7 @@ export default class NewTask extends View {
         // One row per repo: the composer holds the agent, tasks, terminal,
         // + Task, + Ticket and the worktree toggle.
         const row = {
-          ...projectRow(g.project, g.title, true),
+          ...projectRow(g.project, g.title),
           score: fuzzy(q, `${g.title} ${g.project.path} ${g.project.repo ?? ""}`),
         };
         rows = [row].filter((r) => r.score >= 0);
@@ -1526,7 +1522,11 @@ export default class NewTask extends View {
       b.score - a.score ||
       a.g.title.localeCompare(b.g.title));
     for (const { g, rows, counts } of grouped) {
-      out.push({ kind: "head", title: g.title, subtitle: g.subtitle, counts, group: true });
+      // New is one flat list of projects: the project row is the whole entry,
+      // so a group header would just repeat it.
+      if (this.mode !== "new") {
+        out.push({ kind: "head", title: g.title, subtitle: g.subtitle, counts, group: true });
+      }
       out.push(...rows);
     }
 
@@ -1668,13 +1668,6 @@ export default class NewTask extends View {
     cx.notify();
   }
 
-  focusWorktree(cx) {
-    cx.timer.after(30, () => {
-      if (this.closed || this.runStop !== "worktree") return;
-      this.worktreeFocus.focus();
-    });
-  }
-
   toggleWorktree(cx) {
     this.worktree = !this.worktree;
     setShared("new-task.worktree", this.worktree);
@@ -1683,8 +1676,7 @@ export default class NewTask extends View {
       this.baseOpen = false;
       this.baseInput.blur();
     }
-    this.runStop = "worktree";
-    this.composerFocus = true;
+    // The toggle is not a run stop: leave the Run row's selected stop alone.
     cx.notify();
   }
 
@@ -1722,12 +1714,15 @@ export default class NewTask extends View {
     const local = this.projectForRepo(repo);
     if (local) {
       this.ticketProject = local;
-      return;
+    } else {
+      const name = repo.split("/")[1];
+      this.ticketProject = {
+        path: `${mainFolder()}/${name}`, name, repo, remote: "origin", clone: true,
+      };
     }
-    const name = repo.split("/")[1];
-    this.ticketProject = {
-      path: `${mainFolder()}/${name}`, name, repo, remote: "origin", clone: true,
-    };
+    // The picker row is hidden when it would just repeat the composer's
+    // project, so close it rather than leave an orphaned list open.
+    if (this.chosen?.path === this.ticketProject.path) this.ticketProjectOpen = false;
   }
 
   /// The checkout a ticket starts in: its repository, else the project chosen
@@ -1872,7 +1867,6 @@ export default class NewTask extends View {
   primaryAction(cx) {
     if (this.composerFocus && this.runStop === "define") this.toggleDefine(cx);
     else if (this.composerFocus && this.runStop === "ticket") this.startTicket(cx);
-    else if (this.composerFocus && this.runStop === "worktree") this.toggleWorktree(cx);
     else if (this.composerFocus && this.runStop === "base") this.setBaseOpen(true, cx);
     else this.submit(cx);
   }
@@ -2363,7 +2357,8 @@ export default class NewTask extends View {
           .text_color(active(id) ? t.solid_foreground : t.muted).child(label));
 
     // A stop that opens a form or toggles an option, rather than a command.
-    const stopChip = (id, label, iconEl, on, onClick, tooltip, focus) =>
+    // `hint` draws the keyboard key that also triggers it.
+    const stopChip = (id, label, iconEl, on, onClick, tooltip, focus, hint = null) =>
       press(
         own(h_flex())
           .id(`nt-stop-${id}`)
@@ -2380,12 +2375,22 @@ export default class NewTask extends View {
           .tooltip(tooltip)
           .on_click((_e, cx) => onClick(cx))
           .when(Boolean(iconEl), (el) => el.child(iconEl))
-          .child(div().text_size(11.5).text_color(on ? t.solid_foreground : t.muted).child(label)),
+          .child(div().text_size(11.5).text_color(on ? t.solid_foreground : t.muted).child(label))
+          .when(Boolean(hint), (el) => el.child(
+            div().flex_none().px(4).h(16).rounded(3).border_1()
+              .border_color(on ? t.solid_foreground : t.border)
+              .text_size(9.5).text_color(on ? t.solid_foreground : t.dim)
+              .flex().items_center().child(hint),
+          )),
         onClick,
         focus,
       );
 
     const ticketProject = this.ticketProject ?? (this.chosen?.kind === "project" ? this.chosen : null);
+    // Only show the project picker when it adds something: the ticket's
+    // repository points elsewhere than the project the composer was opened in.
+    const showTicketProject = Boolean(ticketProject && this.chosen
+      && ticketProject.path !== this.chosen.path);
     const ticketRows = this.ticketProjectOpen ? this.ticketProjectOptions() : [];
     if (this.ticketProjectOpen) {
       this.ticketProjectAt = Math.max(0, Math.min(this.ticketProjectAt, ticketRows.length - 1));
@@ -2435,7 +2440,7 @@ export default class NewTask extends View {
             ),
           ),
       )
-      .child(
+      .when(showTicketProject, (el) => el.child(
         own(h_flex())
           .id("nt-ticket-project")
           .h(28)
@@ -2457,13 +2462,13 @@ export default class NewTask extends View {
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground)
             .child(ticketProject?.name ?? "Choose a project"))
           .child(svg("mods/new-task/chevron-right.svg").size(11).flex_none().text_color(t.dim)),
-      )
-      .child(this.ticketProjectOpen
-        ? h_flex().h(28).flex_none().px(7).gap(6).rounded(6).bg(t.surface)
+      ))
+      .when(showTicketProject && this.ticketProjectOpen, (el) => el.child(
+        h_flex().h(28).flex_none().px(7).gap(6).rounded(6).bg(t.surface)
           .border_1().border_color(t.input).items_center()
           .child(svg("mods/new-task/search.svg").size(12).flex_none().text_color(t.dim))
-          .child(Input.new(this.ticketProjectInput).flex_1().h_full().text_size(11.5).text_color(t.foreground))
-        : div())
+          .child(Input.new(this.ticketProjectInput).flex_1().h_full().text_size(11.5).text_color(t.foreground)),
+      ))
       .child(
         div().px(2).text_size(10.8)
           .text_color(this.ticketError ? t.blocked : t.dim)
@@ -2590,44 +2595,48 @@ export default class NewTask extends View {
         )
         .child(baseBlock)
         .child(
-          h_flex().gap(6).items_center().flex_wrap()
-            .child(div().text_size(10.8).text_color(t.dim).child("Run"))
-            .child(actionChip("agent", agent?.name ?? "Claude Code", agent ? agentIcon(agent) : null))
-            .children(tasks.map((task) => actionChip(
-              task.name,
-              task.name,
-              svg("mods/new-task/terminal.svg").size(12).flex_none()
-                .text_color(active(task.name) ? t.solid_foreground : t.muted))))
-            .child(actionChip(
-              "__terminal",
-              "Terminal",
-              svg("mods/new-task/terminal.svg").size(12).flex_none()
-                .text_color(active("__terminal") ? t.solid_foreground : t.muted)))
+          h_flex().gap(10).items_center().flex_wrap()
             .child(
-              press(
-                div().id("nt-define-task").h(26).px(8).rounded(6).text_size(11.5)
-                  .bg(active("define") ? t.solid : t.raised)
-                  .text_color(active("define") ? t.solid_foreground : t.dim)
-                  .flex().items_center().cursor_pointer()
-                  .hover((el) => el.bg(active("define") ? t.solid : t.hover).text_color(t.foreground))
-                  .tooltip(group ? `Add and run a task for ${group}` : "Add and run a task")
-                  .tab_index(10)
-                  .on_click((_e, cx) => this.toggleDefine(cx))
-                  .child("+ Task"),
-                (cx) => this.toggleDefine(cx),
-                this.defineFocus,
-              ),
+              h_flex().flex_none().gap(6).items_center().flex_wrap()
+                .child(div().text_size(10.8).text_color(t.dim).child("Run"))
+                .child(actionChip("agent", agent?.name ?? "Claude Code", agent ? agentIcon(agent) : null))
+                .children(tasks.map((task) => actionChip(
+                  task.name,
+                  task.name,
+                  svg("mods/new-task/terminal.svg").size(12).flex_none()
+                    .text_color(active(task.name) ? t.solid_foreground : t.muted))))
+                .child(actionChip(
+                  "__terminal",
+                  "Terminal",
+                  svg("mods/new-task/terminal.svg").size(12).flex_none()
+                    .text_color(active("__terminal") ? t.solid_foreground : t.muted)))
+                .child(
+                  press(
+                    div().id("nt-define-task").h(26).px(8).rounded(6).text_size(11.5)
+                      .bg(active("define") ? t.solid : t.raised)
+                      .text_color(active("define") ? t.solid_foreground : t.dim)
+                      .flex().items_center().cursor_pointer()
+                      .hover((el) => el.bg(active("define") ? t.solid : t.hover).text_color(t.foreground))
+                      .tooltip(group ? `Add and run a task for ${group}` : "Add and run a task")
+                      .tab_index(10)
+                      .on_click((_e, cx) => this.toggleDefine(cx))
+                      .child("+ Task"),
+                    (cx) => this.toggleDefine(cx),
+                    this.defineFocus,
+                  ),
+                )
+                .child(canTicket ? stopChip(
+                  "ticket",
+                  "+ Ticket",
+                  svg("mods/new-task/server.svg").size(12).flex_none()
+                    .text_color(active("ticket") ? t.solid_foreground : t.muted),
+                  active("ticket"),
+                  (cx) => this.openTicket(cx),
+                  "Work a duck-force ticket (DF or DF-123)",
+                  this.ticketChipFocus,
+                ) : div()),
             )
-            .child(canTicket ? stopChip(
-              "ticket",
-              "+ Ticket",
-              svg("mods/new-task/server.svg").size(12).flex_none()
-                .text_color(active("ticket") ? t.solid_foreground : t.muted),
-              active("ticket"),
-              (cx) => this.openTicket(cx),
-              "Work a duck-force ticket (DF or DF-123)",
-              this.ticketChipFocus,
-            ) : div())
+            .child(div().flex_1())
             .child(canWorktree ? stopChip(
               "worktree",
               "Worktree",
@@ -2640,6 +2649,7 @@ export default class NewTask extends View {
                 ? "Create a worktree for the agent (remembered)"
                 : "Start the agent in the main checkout (remembered)",
               this.worktreeFocus,
+              "w",
             ) : div()),
         )
         .child(ticketing
@@ -2764,6 +2774,14 @@ export default class NewTask extends View {
       })
       .on_key_down((e, cx) => {
         const k = e.key;
+        // A text input swallows the key first, so this only fires when the
+        // composer's chips hold the keyboard: typing "w" still types.
+        if (k === "w" && this.canWorktree() && !this.ticketProjectOpen && !this.baseOpen) {
+          this.toggleWorktree(cx);
+          cx.stop_propagation();
+          cx.notify();
+          return;
+        }
         if (k === "down" || k === "up") {
           if (this.ticketProjectOpen) {
             this.cycleTicketProject(k === "down" ? 1 : -1);
