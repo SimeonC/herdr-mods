@@ -65,6 +65,111 @@ function branchFromTask(task) {
   return slug(kept.join("-")).slice(0, 48).replace(/-+$/, "");
 }
 
+// A ticket field takes a book/sheet code ("DF") or one identifier ("DF-123").
+// Free text is allowed too: it becomes the agent's prompt unchanged.
+const TICKET_ID = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
+const TICKET_CODE = /^[A-Za-z][A-Za-z0-9]*$/;
+
+function ticketTitle(ticket) {
+  const entries = ticket?.title?.entries ?? {};
+  return entries.en?.text ?? entries.ja?.text ?? Object.values(entries)[0]?.text ?? "";
+}
+
+function ticketWorkState(ticket) {
+  const work = ticket?.work;
+  return typeof work === "string" ? work : (work?.state ?? null);
+}
+
+// The work states a claim that takes the next ticket can take.
+const CLAIMABLE_WORK = new Set(["new", "needs_work", "needs_fix", "needs_reply"]);
+
+function ticketClaimable(ticket) {
+  if (!ticket || ticket.agent_claimable === false) return false;
+  if ((ticket.blocked_by ?? []).length) return false;
+  const input = ticket.input_requests;
+  if (Array.isArray(input) ? input.length : Boolean(input)) return false;
+  const assignee = ticket.agent_assignee;
+  const lease = assignee && typeof assignee === "object" ? assignee.lease_state : null;
+  if (lease && lease !== "expired" && lease !== "none") return false;
+  return CLAIMABLE_WORK.has(ticketWorkState(ticket));
+}
+
+/// A branch from a ticket: its identifier and the first few meaningful title
+/// words, e.g. df-53-leases-expire-while-a-session.
+function branchFromTicket(ticket) {
+  const id = String(ticket?.identifier ?? "").toLowerCase();
+  if (!id) return "ticket";
+  const words = ticketTitle(ticket).normalize("NFC").toLowerCase()
+    .split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+  const kept = [];
+  for (const word of words) {
+    if (BRANCH_STOPWORDS.has(word)) continue;
+    if (slug(`${id}-${[...kept, word].join("-")}`).length > 60) break;
+    kept.push(word);
+  }
+  return slug(`${id}-${kept.join("-")}`).slice(0, 64).replace(/-+$/, "") || id;
+}
+
+function ticketPrompt(ticket) {
+  const id = ticket?.identifier;
+  if (!id) return "";
+  const title = ticketTitle(ticket);
+  return `Work on duck-force ticket ${id}${title ? `: ${title}` : ""}. Use the duck-force:work-ticket skill to claim and work it.`;
+}
+
+/// The prompt for a code or identifier that did not resolve: the skill still
+/// knows how to claim the next ticket in the book/sheet.
+function textTicketPrompt(text) {
+  const value = (text ?? "").trim();
+  if (!value) return "";
+  if (TICKET_ID.test(value)) {
+    return `Work on duck-force ticket ${value.toUpperCase()}. Use the duck-force:work-ticket skill to claim and work it.`;
+  }
+  if (TICKET_CODE.test(value) && value === value.toUpperCase()) {
+    return `Work on the next ${value} ticket. Use the duck-force:work-ticket skill to claim and work it.`;
+  }
+  return `Work on ${value}.`;
+}
+
+function ticketBranchFallback(text) {
+  const value = (text ?? "").trim();
+  if (TICKET_ID.test(value)) return slug(value);
+  if (TICKET_CODE.test(value) && value === value.toUpperCase()) {
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+    return slug(`${value}-next-${stamp}`);
+  }
+  return branchFromTask(value) || "ticket";
+}
+
+/// The ticket an identifier names, or the next claimable ticket in a book or
+/// sheet. Null when duck-force is unavailable or nothing matches; the caller
+/// falls back to the typed text so the run still starts.
+async function lookupTicket(text) {
+  const value = (text ?? "").trim();
+  if (!value) return null;
+  if (TICKET_ID.test(value)) {
+    const r = await sh("duck-force", ["get", value], { timeout: 20000 });
+    if (!r.ok) return null;
+    try { return JSON.parse(r.out); } catch { return null; }
+  }
+  if (!TICKET_CODE.test(value)) return null;
+  // A code can name a book or a sheet; try the book first, then the sheet.
+  for (const flag of ["--book", "--sheet"]) {
+    const r = await sh("duck-force", [
+      "list", flag, value,
+      "--work", "new,needs_work,needs_fix,needs_reply",
+      "--limit", "50",
+    ], { timeout: 20000 });
+    if (!r.ok) continue;
+    try {
+      const list = JSON.parse(r.out);
+      const next = Array.isArray(list) ? list.find(ticketClaimable) : null;
+      if (next) return next;
+    } catch {}
+  }
+  return null;
+}
+
 function expandHome(p) {
   const h = home().replace(/\/$/, "");
   return p === "~" ? h : p.startsWith("~/") ? h + p.slice(1) : p;
@@ -563,21 +668,6 @@ function worktreeRow(w, groupTitle) {
   };
 }
 
-function newWorktreeRow(p, groupTitle) {
-  return {
-    kind: "new-worktree",
-    key: `nw:${p.path}`,
-    title: `New worktree from ${p.base ?? "default branch"}`,
-    subtitle: `${p.name} · ${p.path}`,
-    path: p.path,
-    name: p.name,
-    repo: p.repo,
-    base: p.base ?? null,
-    nested: true,
-    search: `${groupTitle} new worktree branch ${p.name} ${p.path} ${p.base ?? ""}`,
-  };
-}
-
 function projectRow(p, groupTitle, main = false) {
   return {
     kind: "project",
@@ -605,6 +695,27 @@ function rowHeight(r) {
   if (r.kind === "head") return r.group ? 42 : 28;
   if (r.kind === "manual") return 40;
   return 44;
+}
+
+// The worktree toggle is remembered across opens and restarts. shared() covers
+// this session; the small file covers the next one.
+const settingsPath = () => `${appHome()}/new-task-settings.json`;
+
+async function readSettings() {
+  try {
+    const raw = await readTextFile(settingsPath());
+    const data = raw ? JSON.parse(raw) : null;
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeSettings(data) {
+  const text = `${JSON.stringify(data, null, 2)}\n`;
+  let expected = null;
+  try { expected = await readTextFile(settingsPath()); } catch {}
+  try { await writeTextFile(settingsPath(), text, expected); } catch {}
 }
 
 // The last good scan, on disk, so a restart shows the lists at once instead of
@@ -669,11 +780,27 @@ export default class NewTask extends View {
     this.runStop = null;
     this.scroll = ScrollHandle.new();
     this.snapToGroup = false;
+    this.worktree = shared("new-task.worktree") ?? true;
+    this.base = null;
+    this.baseFromTicket = false;
     this.baseOpen = false;
     this.baseBranches = [];
     this.baseAt = 0;
     this.baseLoading = false;
     this.baseScroll = ScrollHandle.new();
+    // The ticket form resolves a code/identifier as it is typed.
+    this.ticketGen = 0;
+    this.ticketText = "";
+    this.ticketData = null;
+    this.ticketBranch = "";
+    this.ticketError = "";
+    this.ticketLoading = false;
+    this.ticketBusy = false;
+    this.ticketProject = null;
+    this.ticketProjectManual = false;
+    this.ticketProjectOpen = false;
+    this.ticketProjectAt = 0;
+    this.ticketProjectScroll = ScrollHandle.new();
 
     // The layout keeps a zero-height copy alive to scan in the background and
     // write the cache the dialog opens from.
@@ -691,19 +818,19 @@ export default class NewTask extends View {
       cx.notify();
     });
     this.input.on("submit", (_e, cx) => this.activate(this.pickable()[this.at], cx));
-    this.input.on("focus", () => { this.composerFocus = false; this.runStop = null; });
+    this.input.on("focus", () => {
+      this.composerFocus = false;
+      this.runStop = null;
+      this.ticketProjectOpen = false;
+    });
 
     const onPromptSubmit = (_e, cx) => this.primaryAction(cx);
     this.taskInput = InputState.new({ placeholder: "What should the agent do?" });
     this.taskInput.on("submit", onPromptSubmit);
-    // A new worktree's branch is derived from this text, so re-render to keep
-    // the preview current while it is typed, and make Enter submit again when
-    // the person clicks back into the field after Tab moved to the base chip.
+    // The worktree branch is derived from this text, so re-render to keep the
+    // preview current while it is typed.
     this.taskInput.on("change", (_e, cx) => {
-      if (this.chosen?.kind === "new-worktree") cx.notify();
-    });
-    this.taskInput.on("focus", () => {
-      if (this.chosen?.kind === "new-worktree") this.runStop = "message";
+      if (this.worktree && this.canWorktree()) cx.notify();
     });
     this.trackComposerInput(this.taskInput);
 
@@ -721,6 +848,44 @@ export default class NewTask extends View {
     this.taskCommandInput = InputState.new({ placeholder: "Command, e.g. pnpm dev" });
     this.taskCommandInput.on("submit", (_e, cx) => this.saveTask(cx));
     this.trackComposerInput(this.taskCommandInput);
+
+    // A ticket is a book/sheet code ("DF"), one identifier ("DF-123"), or free
+    // text. A code resolves to its next claimable ticket for the branch name.
+    this.ticketInput = InputState.new({ placeholder: "Ticket: DF or DF-123" });
+    this.ticketInput.on("submit", (_e, cx) => this.startTicket(cx));
+    this.ticketInput.on("change", (_e, cx) => {
+      const value = this.ticketInput.value();
+      const gen = ++this.ticketGen;
+      const lookup = TICKET_ID.test(value.trim()) || TICKET_CODE.test(value.trim());
+      this.ticketText = value;
+      this.ticketData = null;
+      this.ticketBranch = "";
+      this.ticketError = "";
+      this.ticketLoading = lookup;
+      this.ticketProjectManual = false;
+      cx.notify();
+      if (!lookup) return;
+      cx.spawn(async (cx) => {
+        await cx.sleep(350);
+        if (gen !== this.ticketGen || this.closed) return;
+        await this.resolveTicket(cx, value, gen);
+      });
+    });
+    this.ticketInput.on("focus", () => { this.composerFocus = true; this.runStop = "ticket"; });
+
+    // The ticket's project: its repository when one is set, else the project
+    // the composer was opened from, changeable for this run.
+    this.ticketProjectInput = InputState.new({ placeholder: "Filter projects…" });
+    this.ticketProjectInput.on("change", (_e, cx) => {
+      this.ticketProjectAt = 0;
+      cx.notify();
+    });
+    this.ticketProjectInput.on("submit", (_e, cx) => {
+      const options = this.ticketProjectOptions();
+      const project = options[this.ticketProjectAt] ?? options[0];
+      if (project) this.pickTicketProject(project, cx);
+    });
+    this.ticketProjectInput.on("focus", () => { this.composerFocus = true; });
 
     // Created once so the filter survives opens; the list reads its value on
     // every render.
@@ -758,6 +923,9 @@ export default class NewTask extends View {
     this.createFocus = cx.focus_handle();
     this.saveFocus = cx.focus_handle();
     this.terminalFocus = cx.focus_handle();
+    this.worktreeFocus = cx.focus_handle();
+    this.ticketChipFocus = cx.focus_handle();
+    this.ticketStartFocus = cx.focus_handle();
     // Take the keyboard as the dialog opens, then give it to the search field.
     // Focusing the input before the overlay is mounted can fail, and until
     // something in this view has the keyboard the NewTask key context is not on
@@ -776,6 +944,14 @@ export default class NewTask extends View {
       if (!disk || !Number.isFinite(disk.at) || disk.at <= (this.cachedAt ?? 0)) return;
       this.applyCache(disk);
       cx.notify();
+    });
+    cx.spawn(async (cx) => {
+      const settings = await readSettings();
+      if (typeof settings.worktree === "boolean") {
+        this.worktree = settings.worktree;
+        setShared("new-task.worktree", this.worktree);
+        cx.notify();
+      }
     });
     cx.spawn(async (cx) => {
       await this.loadTasks();
@@ -837,13 +1013,24 @@ export default class NewTask extends View {
     return { ...base, prs: recent, trimmed: true };
   }
 
-  /// Escape closes the base picker, then the composer (including an open
-  /// + Task form), the manual row and finally the dialog.
+  /// Escape closes the ticket's project picker, then the base picker, then the
+  /// composer (including an open + Task or + Ticket form), the manual row and
+  /// finally the dialog.
   cancel() {
+    if (this.ticketProjectOpen) {
+      this.ticketProjectInput.blur();
+      this.ticketProjectOpen = false;
+      this.ticketInput.focus();
+      return;
+    }
     if (this.baseOpen) {
+      const fromTicket = this.baseFromTicket;
       this.baseInput.blur();
       this.baseOpen = false;
-      this.taskInput.focus();
+      this.baseFromTicket = false;
+      this.runStop = fromTicket ? "ticket" : null;
+      if (fromTicket) this.ticketInput.focus();
+      else this.taskInput.focus();
       return;
     }
     if (this.chosen) {
@@ -851,6 +1038,18 @@ export default class NewTask extends View {
       this.action = "agent";
       this.composerFocus = false;
       this.runStop = null;
+      this.baseOpen = false;
+      this.base = null;
+      this.ticketProjectOpen = false;
+      this.ticketProject = null;
+      this.ticketProjectManual = false;
+      this.ticketData = null;
+      this.ticketBranch = "";
+      this.ticketError = "";
+      this.ticketLoading = false;
+      this.ticketText = "";
+      this.ticketGen++;
+      try { this.ticketInput.set_value(""); } catch {}
       this.input.focus();
       return;
     }
@@ -876,12 +1075,26 @@ export default class NewTask extends View {
     });
   }
 
-  /// The Run row: the agent chip, the group's task chips, Terminal and + Task.
-  /// A new worktree has only two stops: its base branch and its task text.
+  /// A project row is the one place a worktree or a ticket can start.
+  canWorktree() {
+    return this.chosen?.kind === "project";
+  }
+
+  canTicket() {
+    return this.chosen?.kind === "project";
+  }
+
+  /// The Run row: the agent chip, the group's task chips, Terminal, + Task,
+  /// + Ticket and the Worktree toggle, plus the base row when it is on.
   runIds() {
     if (!this.chosen) return [];
-    if (this.chosen.kind === "new-worktree") return ["base", "message"];
-    return [...this.actionOptions(), "__terminal", "define"];
+    const ids = [...this.actionOptions(), "__terminal", "define"];
+    if (this.canTicket()) ids.push("ticket");
+    if (this.canWorktree()) {
+      ids.push("worktree");
+      if (this.worktree) ids.push("base");
+    }
+    return ids;
   }
 
   cycleRun(direction, cx) {
@@ -892,8 +1105,10 @@ export default class NewTask extends View {
     const next = ids[(at + direction + ids.length) % ids.length];
     this.composerFocus = true;
     this.runStop = next;
-    if (next !== "define" && next !== "base" && next !== "message") this.action = next;
+    if (!["define", "ticket", "worktree", "base", "message"].includes(next)) this.action = next;
     if (next === "define") { if (cx) this.openDefine(cx); }
+    else if (next === "ticket") { if (cx) this.openTicket(cx); }
+    else if (next === "worktree") { if (cx) this.focusWorktree(cx); }
     else if (cx) this.focusPrompt(next, cx);
   }
 
@@ -903,12 +1118,18 @@ export default class NewTask extends View {
     this.baseAt = (Math.min(this.baseAt, options.length - 1) + direction + options.length) % options.length;
   }
 
+  cycleTicketProject(direction) {
+    const options = this.ticketProjectOptions();
+    if (!options.length) return;
+    this.ticketProjectAt = (Math.min(this.ticketProjectAt, options.length - 1) + direction + options.length) % options.length;
+  }
+
   /// Tab walks the Run row while the composer has the keyboard, cycles the
-  /// base branches while the picker is open, and cycles PRs/Worktrees/New
-  /// everywhere else. Focus stays in the text field so the next Tab still
-  /// reaches keys.json.
+  /// open picker's options, and cycles PRs/Worktrees/New everywhere else.
+  /// Focus stays in the text field so the next Tab still reaches keys.json.
   cycleTab(direction, cx) {
-    if (this.baseOpen) this.cycleBase(direction);
+    if (this.ticketProjectOpen) this.cycleTicketProject(direction);
+    else if (this.baseOpen) this.cycleBase(direction);
     else if (this.chosen && this.composerFocus) this.cycleRun(direction, cx);
     else this.cycleMode(direction);
   }
@@ -1034,7 +1255,7 @@ export default class NewTask extends View {
   chosenGroup() {
     const c = this.chosen;
     if (!c) return null;
-    if (c.kind === "project" || c.kind === "new-worktree") return c.name;
+    if (c.kind === "project") return c.name;
     if (c.kind === "worktree") return c.repoName ?? c.title;
     if (c.kind === "pr") {
       return this.projects.find((p) => p.repo === c.repo)?.name ?? c.repoName ?? null;
@@ -1124,12 +1345,6 @@ export default class NewTask extends View {
       let repo = this.projects.find((p) => p.repo === target.repo);
       if (!repo) repo = await this.cloneRepo(target.repo);
       return (await this.ensureWorktree(target, repo)).path;
-    }
-    if (target.kind === "new-worktree") {
-      if (!task) throw new Error("Describe the task: its words name the branch.");
-      const repo = this.projects.find((p) => p.path === target.path || (target.repo && p.repo === target.repo));
-      if (!repo) throw new Error("Project not found.");
-      return (await this.createWorktree(repo, branchFromTask(task), target.base)).path;
     }
     return target.path;
   }
@@ -1294,21 +1509,13 @@ export default class NewTask extends View {
         counts = `${wts.length} worktree${wts.length === 1 ? "" : "s"}`;
       } else {
         if (!g.project) continue;
-        const nw = { ...newWorktreeRow(g.project, g.title), score: fuzzy(q, `new worktree branch ${g.title} ${g.project.path} ${g.project.base ?? ""}`) };
-        const start = { ...projectRow(g.project, g.title, true), score: fuzzy(q, `${g.title} ${g.project.path} ${g.project.repo ?? ""}`) };
-        const tasks = this.tasksFor(g.title).map((t) => ({
-          kind: "task",
-          key: `task:${g.title}:${t.name}`,
-          title: t.name,
-          subtitle: t.command,
-          path: g.project.path,
-          group: g.title,
-          command: t.command,
-          nested: true,
-          score: fuzzy(q, `${g.title} ${t.name} ${t.command}`),
-        })).filter((r) => r.score >= 0);
-        rows = [nw, start, ...tasks].filter((r) => r.score >= 0);
-        counts = tasks.length ? `${tasks.length} task${tasks.length === 1 ? "" : "s"}` : "";
+        // One row per repo: the composer holds the agent, tasks, terminal,
+        // + Task, + Ticket and the worktree toggle.
+        const row = {
+          ...projectRow(g.project, g.title, true),
+          score: fuzzy(q, `${g.title} ${g.project.path} ${g.project.repo ?? ""}`),
+        };
+        rows = [row].filter((r) => r.score >= 0);
       }
       if (!rows.length) continue;
       grouped.push({ g, rows, counts, score: Math.max(...rows.map((r) => r.score), 0) });
@@ -1360,22 +1567,32 @@ export default class NewTask extends View {
     this.action = "agent";
     this.composerFocus = true;
     this.baseOpen = false;
-    // The first Tab moves off the stop that is already selected: the task text
-    // for a new worktree, the action otherwise.
-    this.runStop = row.kind === "new-worktree" ? "message" : "agent";
+    this.base = row.kind === "project" ? (row.base ?? null) : null;
+    this.ticketProjectOpen = false;
+    this.ticketProject = row.kind === "project" ? row : null;
+    this.ticketProjectManual = false;
+    this.ticketData = null;
+    this.ticketBranch = "";
+    this.ticketError = "";
+    this.ticketLoading = false;
+    this.ticketText = "";
+    this.ticketGen++;
+    try { this.ticketInput.set_value(""); } catch {}
+    this.runStop = "agent";
     this.taskInput.focus();
     cx.notify();
   }
 
-  /// Base-branch picker for a new worktree: the repo's default from
+  /// Base-branch picker for a project's worktree: the repo's default from
   /// bases.json, changeable for this run only. Tab cycles the branches,
   /// Enter picks the highlighted one and Esc closes the picker.
   toggleBase(cx) {
+    if (!this.baseOpen) this.baseFromTicket = this.runStop === "ticket";
     this.setBaseOpen(!this.baseOpen, cx);
   }
 
   setBaseOpen(open, cx) {
-    if (this.chosen?.kind !== "new-worktree" || open === this.baseOpen) return;
+    if (!this.canWorktree() || !this.worktree || open === this.baseOpen) return;
     this.baseOpen = open;
     if (open) {
       this.runStop = "base";
@@ -1389,8 +1606,15 @@ export default class NewTask extends View {
       // task field.
       cx.timer.after(30, () => { if (this.baseOpen) this.baseInput.focus(); });
     } else {
+      const fromTicket = this.baseFromTicket;
+      this.baseFromTicket = false;
       this.baseInput.blur();
-      this.taskInput.focus();
+      if (fromTicket) {
+        this.runStop = "ticket";
+        this.ticketInput.focus();
+      } else {
+        this.taskInput.focus();
+      }
     }
     cx.notify();
   }
@@ -1406,7 +1630,7 @@ export default class NewTask extends View {
       if (this.closed) return;
       this.baseBranches = branches;
       this.baseLoading = false;
-      this.baseAt = Math.max(0, branches.indexOf(this.chosen?.base));
+      this.baseAt = Math.max(0, branches.indexOf(this.base ?? this.chosen?.base));
       cx.notify();
     });
   }
@@ -1424,11 +1648,194 @@ export default class NewTask extends View {
   }
 
   pickBase(base, cx) {
-    if (this.chosen?.kind !== "new-worktree") return;
-    this.chosen.base = base;
-    // Leave the base stop so Enter now runs the task rather than reopening it.
-    this.runStop = null;
+    if (!this.canWorktree()) return;
+    this.base = base;
+    // Leave the base stop so Enter now runs the task rather than reopening it,
+    // and return to the ticket form when the picker came from there.
+    this.runStop = this.baseFromTicket ? "ticket" : null;
     this.setBaseOpen(false, cx);
+  }
+
+  openTicket(cx) {
+    this.runStop = "ticket";
+    this.composerFocus = true;
+    this.ticketProjectOpen = false;
+    if (!this.ticketProject && this.chosen?.kind === "project") this.ticketProject = this.chosen;
+    cx.timer.after(30, () => {
+      if (this.closed || this.runStop !== "ticket" || this.ticketProjectOpen) return;
+      this.ticketInput.focus();
+    });
+    cx.notify();
+  }
+
+  focusWorktree(cx) {
+    cx.timer.after(30, () => {
+      if (this.closed || this.runStop !== "worktree") return;
+      this.worktreeFocus.focus();
+    });
+  }
+
+  toggleWorktree(cx) {
+    this.worktree = !this.worktree;
+    setShared("new-task.worktree", this.worktree);
+    this.saveWorktreeSetting();
+    if (!this.worktree) {
+      this.baseOpen = false;
+      this.baseInput.blur();
+    }
+    this.runStop = "worktree";
+    this.composerFocus = true;
+    cx.notify();
+  }
+
+  saveWorktreeSetting() {
+    const value = this.worktree;
+    readSettings().then((settings) => writeSettings({ ...settings, worktree: value }));
+  }
+
+  /// Resolve the typed ticket and fill in the branch/project preview. A failed
+  /// lookup is not fatal: the typed text still becomes the agent's prompt.
+  async resolveTicket(cx, value, gen) {
+    const ticket = await lookupTicket(value);
+    if (gen !== this.ticketGen || this.closed) return;
+    this.ticketLoading = false;
+    this.ticketData = ticket;
+    this.ticketBranch = ticket ? branchFromTicket(ticket) : "";
+    if (ticket) this.applyTicketProject(ticket);
+    else if (TICKET_ID.test(value.trim()) || TICKET_CODE.test(value.trim())) {
+      this.ticketError = "No ticket found; the typed text will be used as the prompt.";
+    }
+    cx.notify();
+  }
+
+  /// The main checkout for a GitHub repo, never a linked worktree.
+  projectForRepo(repo) {
+    return this.projects.find((p) => p.repo === repo && !p.linked)
+      ?? this.projects.find((p) => p.repo === repo)
+      ?? null;
+  }
+
+  /// A ticket's repository wins over the project the composer was opened from.
+  applyTicketProject(ticket) {
+    if (!ticket?.repository || this.ticketProjectManual) return;
+    const repo = ticket.repository;
+    const local = this.projectForRepo(repo);
+    if (local) {
+      this.ticketProject = local;
+      return;
+    }
+    const name = repo.split("/")[1];
+    this.ticketProject = {
+      path: `${mainFolder()}/${name}`, name, repo, remote: "origin", clone: true,
+    };
+  }
+
+  /// The checkout a ticket starts in: its repository, else the project chosen
+  /// in the composer.
+  ticketProjectFor(ticket) {
+    // An explicit pick in the form wins over the ticket's repository.
+    if (this.ticketProjectManual && this.ticketProject) return this.ticketProject;
+    if (ticket?.repository) {
+      const repo = ticket.repository;
+      const local = this.projectForRepo(repo);
+      if (local) return local;
+      const name = repo.split("/")[1];
+      return { path: `${mainFolder()}/${name}`, name, repo, remote: "origin", clone: true };
+    }
+    return this.ticketProject ?? (this.chosen?.kind === "project" ? this.chosen : null);
+  }
+
+  ticketProjectOptions() {
+    let filter = "";
+    try { filter = this.ticketProjectInput.value(); } catch {}
+    const q = filter.trim().toLowerCase();
+    const seen = new Set();
+    const out = [];
+    for (const project of this.projects) {
+      if (!project.path || seen.has(project.path)) continue;
+      seen.add(project.path);
+      if (q && !`${project.name} ${project.path} ${project.repo ?? ""}`.toLowerCase().includes(q)) continue;
+      out.push(project);
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    return out.slice(0, 80);
+  }
+
+  setTicketProjectOpen(open, cx) {
+    if (open === this.ticketProjectOpen) return;
+    this.ticketProjectOpen = open;
+    if (open) {
+      this.baseOpen = false;
+      this.baseFromTicket = false;
+      this.runStop = "ticket";
+      this.composerFocus = true;
+      this.ticketInput.blur();
+      this.ticketProjectInput.set_value("");
+      this.ticketProjectAt = 0;
+      cx.timer.after(30, () => {
+        if (this.closed || !this.ticketProjectOpen) return;
+        this.ticketProjectInput.focus();
+      });
+    } else {
+      this.ticketProjectInput.blur();
+      this.ticketInput.focus();
+    }
+    cx.notify();
+  }
+
+  pickTicketProject(project, cx) {
+    this.ticketProject = project;
+    this.ticketProjectManual = true;
+    this.setTicketProjectOpen(false, cx);
+  }
+
+  startTicket(cx) {
+    if (this.busy || this.ticketBusy) return;
+    const text = this.ticketInput.value().trim();
+    if (!text) {
+      this.ticketError = "Type a ticket code or identifier.";
+      cx.notify();
+      return;
+    }
+    const agent = this.selectedAgent();
+    if (!agent) {
+      this.ticketError = "No agent is installed.";
+      cx.notify();
+      return;
+    }
+    this.ticketBusy = true;
+    this.error = "";
+    this.ticketError = "";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        let ticket = this.ticketText === text ? this.ticketData : null;
+        if (!ticket && (TICKET_ID.test(text) || TICKET_CODE.test(text))) {
+          ticket = await lookupTicket(text);
+        }
+        const project = this.ticketProjectFor(ticket);
+        if (!project) throw new Error("Choose a project for this ticket.");
+        const branch = ticket ? branchFromTicket(ticket) : ticketBranchFallback(text);
+        const repo = project.clone ? await this.cloneRepo(project.repo) : project;
+        const base = repo.path === this.chosen?.path ? (this.base ?? repo.base) : repo.base;
+        let path, name;
+        if (this.worktree) {
+          const wt = await this.createWorktree(repo, branch, base);
+          path = wt.path;
+          name = wt.branch;
+        } else {
+          path = repo.path;
+          name = repo.name;
+        }
+        const prompt = ticket ? ticketPrompt(ticket) : textTicketPrompt(text);
+        await this.startIn(cx, path, name, agent, prompt);
+      } catch (e) {
+        this.ticketError = String(e?.message ?? e);
+      } finally {
+        this.ticketBusy = false;
+        cx.notify();
+      }
+    });
   }
 
   selectedAgent() {
@@ -1464,6 +1871,8 @@ export default class NewTask extends View {
   /// Enter, or the button: a stop that opens something comes first.
   primaryAction(cx) {
     if (this.composerFocus && this.runStop === "define") this.toggleDefine(cx);
+    else if (this.composerFocus && this.runStop === "ticket") this.startTicket(cx);
+    else if (this.composerFocus && this.runStop === "worktree") this.toggleWorktree(cx);
     else if (this.composerFocus && this.runStop === "base") this.setBaseOpen(true, cx);
     else this.submit(cx);
   }
@@ -1472,7 +1881,7 @@ export default class NewTask extends View {
   /// has none) once the next render has mounted it. Stops that only open
   /// something keep the keyboard where it is.
   focusPrompt(id, cx) {
-    if (id === "define" || id === "base" || id === "message") return;
+    if (id === "define" || id === "base" || id === "message" || id === "worktree") return;
     const state = this.promptForAction(id);
     cx.timer.after(30, () => {
       if (this.closed || this.runStop !== id) return;
@@ -1513,7 +1922,6 @@ export default class NewTask extends View {
       this.create(cx);
       return;
     }
-    if (this.chosen.kind === "new-worktree") return;
     const task = [...this.tasksFor(this.chosenGroup()), ...this.globalTasks(this.attachedPR())]
       .find((candidate) => candidate.name === this.action);
     if (!task) return;
@@ -1635,17 +2043,19 @@ export default class NewTask extends View {
           if (!repo) repo = await this.cloneRepo(target.repo);
           const wt = await this.ensureWorktree(target, repo);
           await this.startIn(cx, wt.path, wt.branch ?? target.branch ?? `${target.repoName}-${target.number}`, agent, task);
-        } else if (target.kind === "new-worktree") {
-          if (!task) throw new Error("Describe the task: its words name the branch.");
-          const branch = branchFromTask(task);
-          const repo = this.projects.find((p) => p.path === target.path || (target.repo && p.repo === target.repo));
-          if (!repo) throw new Error("Project not found.");
-          const wt = await this.createWorktree(repo, branch, target.base);
-          await this.startIn(cx, wt.path, wt.branch, agent, task);
         } else if (target.kind === "worktree") {
           await this.startIn(cx, target.path, target.branch ?? target.repoName, agent, task);
         } else if (target.kind === "project") {
-          await this.startIn(cx, target.path, target.name, agent, task);
+          if (this.worktree) {
+            if (!task) throw new Error("Describe the task: its words name the branch.");
+            const repo = this.projects.find((p) => p.path === target.path)
+              ?? (target.repo ? this.projects.find((p) => p.repo === target.repo) : null)
+              ?? target;
+            const wt = await this.createWorktree(repo, branchFromTask(task), this.base ?? repo.base);
+            await this.startIn(cx, wt.path, wt.branch, agent, task);
+          } else {
+            await this.startIn(cx, target.path, target.name, agent, task);
+          }
         }
       } catch (e) {
         this.error = String(e?.message ?? e);
@@ -1767,6 +2177,7 @@ export default class NewTask extends View {
           this.mode = id;
           setShared("new-task.mode", id);
           this.at = 0;
+          this.ticketProjectOpen = false;
           cx.notify();
         })
         .child(label);
@@ -1796,7 +2207,6 @@ export default class NewTask extends View {
       if (r.kind === "session") return statusIcon(r.status);
       if (r.kind === "pr") return svg("mods/new-task/branch.svg").size(15).flex_none().text_color(t.muted);
       if (r.kind === "worktree") return svg("mods/new-task/folder.svg").size(15).flex_none().text_color(t.muted);
-      if (r.kind === "new-worktree") return svg("mods/new-task/git-branch.svg").size(15).flex_none().text_color(t.muted);
       if (r.kind === "task") return svg("mods/new-task/terminal.svg").size(15).flex_none().text_color(t.muted);
       if (r.kind === "project") return svg("mods/new-task/folder.svg").size(15).flex_none().text_color(t.muted);
       return svg("mods/new-task/plus.svg").size(14).flex_none().text_color(t.dim);
@@ -1891,7 +2301,6 @@ export default class NewTask extends View {
     const tasks = this.chosen
       ? [...this.tasksFor(group), ...this.globalTasks(this.attachedPR())]
       : [];
-    const canRunTask = Boolean(this.chosen) && this.chosen.kind !== "new-worktree";
     if (this.action !== "agent" && this.action !== "__terminal"
       && !tasks.some((task) => task.name === this.action)) {
       this.action = "agent";
@@ -1900,23 +2309,25 @@ export default class NewTask extends View {
       ? null
       : (tasks.find((task) => task.name === this.action) ?? null);
     const agent = this.selectedAgent();
-    const isNewWorktree = this.chosen?.kind === "new-worktree";
-    const chosenTitle = isNewWorktree
-      ? `New worktree in ${this.chosen.name}`
-      : this.chosen?.title;
+    const chosenTitle = this.chosen?.title;
     const prompt = this.promptForAction(this.action);
     const taskText = this.promptValue();
-    const branchPreview = isNewWorktree && taskText.trim() ? branchFromTask(taskText) : "";
+    const canWorktree = this.canWorktree();
+    const canTicket = this.canTicket();
     // The button follows the stop Tab is on, so Terminal and + Task rename it
     // even though neither is a task with a command of its own.
     const stop = this.composerFocus ? this.runStop : null;
     const defining = stop === "define";
+    const ticketing = stop === "ticket" || (this.baseOpen && this.baseFromTicket);
+    const branchPreview = canWorktree && this.worktree && this.action === "agent" && taskText.trim()
+      ? branchFromTask(taskText) : "";
     const submitLabel = this.busy
       ? "Working…"
       : stop === "base" ? "Choose base"
       : stop === "__terminal" ? "Open terminal"
       : selectedTask ? `Run ${selectedTask.name}`
-      : isNewWorktree ? "Create worktree" : "Start task";
+      : canWorktree && this.worktree && this.action === "agent" ? "Start in worktree"
+      : "Start task";
 
     // The black chip is the active one: the action Tab is on, or the chosen
     // action when the Run row is not being cycled.
@@ -1939,22 +2350,203 @@ export default class NewTask extends View {
         .rounded(6)
         .bg(active(id) ? t.solid : t.raised)
         .items_center()
-        .when(!canRunTask && id !== "agent" && id !== "__terminal", (el) => el.opacity(0.5))
         .cursor_pointer()
         .hover((el) => el.bg(active(id) ? t.solid : t.hover))
         .tooltip(id === "agent"
           ? (agent ? `Start ${agent.name}` : "Claude Code is not installed")
           : id === "__terminal"
             ? "Open a terminal in this checkout"
-            : (canRunTask ? `Run ${tasks.find((task) => task.name === id)?.command ?? id}` : "Choose a checkout to run this task"))
+            : `Run ${tasks.find((task) => task.name === id)?.command ?? id}`)
         .on_click((_e, cx) => pickAction(id, cx))
         .when(Boolean(iconEl), (el) => el.child(iconEl))
         .child(div().text_size(11.5)
           .text_color(active(id) ? t.solid_foreground : t.muted).child(label));
 
+    // A stop that opens a form or toggles an option, rather than a command.
+    const stopChip = (id, label, iconEl, on, onClick, tooltip, focus) =>
+      press(
+        own(h_flex())
+          .id(`nt-stop-${id}`)
+          .h(26)
+          .px(8)
+          .gap(5)
+          .rounded(6)
+          .bg(on ? t.solid : t.raised)
+          .border_1()
+          .border_color(active(id) ? t.accent : (on ? t.solid : t.raised))
+          .items_center()
+          .cursor_pointer()
+          .hover((el) => el.bg(on ? t.solid : t.hover))
+          .tooltip(tooltip)
+          .on_click((_e, cx) => onClick(cx))
+          .when(Boolean(iconEl), (el) => el.child(iconEl))
+          .child(div().text_size(11.5).text_color(on ? t.solid_foreground : t.muted).child(label)),
+        onClick,
+        focus,
+      );
+
+    const ticketProject = this.ticketProject ?? (this.chosen?.kind === "project" ? this.chosen : null);
+    const ticketRows = this.ticketProjectOpen ? this.ticketProjectOptions() : [];
+    if (this.ticketProjectOpen) {
+      this.ticketProjectAt = Math.max(0, Math.min(this.ticketProjectAt, ticketRows.length - 1));
+      // The "Choose a project" header is the first item in the scroll view.
+      if (ticketRows.length) this.ticketProjectScroll.scroll_to_item(this.ticketProjectAt + 1);
+    }
+    const ticketPreview = this.ticketData
+      ? `${this.ticketData.identifier} · ${ticketTitle(this.ticketData)}`
+      : "";
+    const ticketStatus = this.ticketData?.status ?? null;
+    const ticketBranchText = this.ticketData
+      ? this.ticketBranch
+      : (this.ticketText.trim() ? ticketBranchFallback(this.ticketText) : "");
+
+    // + Ticket replaces the prompt row: a free-form code/identifier, the
+    // project it starts in, and the branch the worktree will get.
+    const ticketForm = v_flex().gap(6)
+      .child(
+        h_flex().gap(8).items_center()
+          .child(
+            h_flex().flex_1().h(34).px(9).gap(7).rounded(8).border_1()
+              .border_color(active("ticket") ? t.accent : t.input)
+              .bg(t.background).items_center()
+              .child(svg("mods/new-task/server.svg").size(14).flex_none().text_color(t.dim))
+              .child(Input.new(this.ticketInput).flex_1().h_full().text_size(12.5).text_color(t.foreground)),
+          )
+          .child(
+            press(
+              own(h_flex())
+                .id("nt-start-ticket")
+                .h(34)
+                .px(14)
+                .gap(6)
+                .rounded(8)
+                .bg(this.ticketBusy ? t.raised : t.solid)
+                .items_center()
+                .cursor_pointer()
+                .hover((el) => el.bg(t.accent))
+                .tab_index(20)
+                .on_click((_e, cx) => this.startTicket(cx))
+                .child(this.ticketBusy
+                  ? svg("mods/new-task/spinner.svg").size(12).flex_none().text_color(t.solid_foreground).spin(900)
+                  : div().text_size(12).text_color(t.solid_foreground).child("⏎"))
+                .child(div().text_size(12).font_medium().text_color(t.solid_foreground).child("Start ticket")),
+              (cx) => this.startTicket(cx),
+              this.ticketStartFocus,
+            ),
+          ),
+      )
+      .child(
+        own(h_flex())
+          .id("nt-ticket-project")
+          .h(28)
+          .w_full()
+          .flex_none()
+          .px(7)
+          .gap(6)
+          .rounded(7)
+          .border_1()
+          .border_color(t.input)
+          .bg(t.background)
+          .items_center()
+          .cursor_pointer()
+          .hover((el) => el.bg(t.hover))
+          .tooltip("Choose the project the ticket starts in")
+          .on_click((_e, cx) => this.setTicketProjectOpen(!this.ticketProjectOpen, cx))
+          .child(svg("mods/new-task/folder.svg").size(12).flex_none().text_color(t.dim))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child("Project"))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground)
+            .child(ticketProject?.name ?? "Choose a project"))
+          .child(svg("mods/new-task/chevron-right.svg").size(11).flex_none().text_color(t.dim)),
+      )
+      .child(this.ticketProjectOpen
+        ? h_flex().h(28).flex_none().px(7).gap(6).rounded(6).bg(t.surface)
+          .border_1().border_color(t.input).items_center()
+          .child(svg("mods/new-task/search.svg").size(12).flex_none().text_color(t.dim))
+          .child(Input.new(this.ticketProjectInput).flex_1().h_full().text_size(11.5).text_color(t.foreground))
+        : div())
+      .child(
+        div().px(2).text_size(10.8)
+          .text_color(this.ticketError ? t.blocked : t.dim)
+          .child(this.ticketLoading
+            ? "Looking up…"
+            : this.ticketError
+              ? this.ticketError
+              : ticketPreview
+                ? `${ticketPreview}${ticketStatus ? ` · ${ticketStatus}` : ""}`
+                : "Type a book/sheet code (DF) or a ticket identifier (DF-123)."),
+      )
+      .child(this.worktree && Boolean(ticketBranchText)
+        ? div().px(2).text_size(10.8).text_color(t.dim).child(`Branch: ${ticketBranchText}`)
+        : div());
+
+    const baseBlock = canWorktree && this.worktree && (this.action === "agent" || ticketing)
+      ? v_flex().gap(6)
+        .child(
+          own(h_flex())
+            .id("nt-base")
+            .h(34)
+            .w_full()
+            .flex_none()
+            .px(9)
+            .gap(7)
+            .rounded(8)
+            .border_1()
+            .border_color(active("base") ? t.accent : t.input)
+            .bg(t.background)
+            .items_center()
+            .cursor_pointer()
+            .hover((el) => el.bg(t.hover))
+            .tooltip("Choose the base branch (Tab to it, Enter to open)")
+            .on_click((_e, cx) => this.toggleBase(cx))
+            .child(svg("mods/new-task/git-branch.svg").size(14).flex_none().text_color(t.dim))
+            .child(div().flex_none().text_size(11.5).text_color(t.dim).child("From"))
+            .child(div().flex_1().min_w(0).truncate().text_size(12.5)
+              .text_color(t.foreground).child(this.base ?? this.chosen?.base ?? "default branch"))
+            .child(svg("mods/new-task/chevron-right.svg").size(11).flex_none().text_color(t.dim)),
+        )
+        .child(this.baseOpen
+          ? v_flex().gap(4).p(6).rounded(8).border_1().border_color(t.input).bg(t.background)
+            .child(
+              h_flex().h(28).flex_none().px(7).gap(6).rounded(6).bg(t.surface).items_center()
+                .child(svg("mods/new-task/search.svg").size(12).flex_none().text_color(t.dim))
+                .child(Input.new(this.baseInput).flex_1().h_full().text_size(11.5).text_color(t.foreground)),
+            )
+            .child(
+              v_flex().id("nt-bases")
+                .h(Math.min(120, Math.max(28, baseRows.length * 24)))
+                .min_h(0).overflow_y_scrollbar()
+                .track_scroll(this.baseScroll)
+                .when(baseRows.length === 0, (el) => el.child(
+                  div().px(6).py(4).text_size(11).text_color(t.dim)
+                    .child(this.baseLoading ? "Loading branches…" : "No matching branches"),
+                ))
+                .children(baseRows.map((base, index) => {
+                  const on = index === this.baseAt;
+                  const current = base === (this.base ?? this.chosen?.base);
+                  return own(h_flex())
+                    .id(`nt-base-${base}`)
+                    .h(24)
+                    .px(6)
+                    .gap(6)
+                    .rounded(5)
+                    .items_center()
+                    .cursor_pointer()
+                    .when(on, (row) => row.bg(t.selected))
+                    .hover((row) => row.bg(t.hover))
+                    .on_click((_e, cx) => this.pickBase(base, cx))
+                    .child(svg("mods/new-task/git-branch.svg").size(11).flex_none().text_color(on ? t.foreground : t.dim))
+                    .child(div().flex_1().truncate().text_size(11.5).text_color(on ? t.foreground : t.muted).child(base))
+                    .when(current, (row) => row.child(svg("mods/new-task/check.svg").size(11).flex_none().text_color(t.done)));
+                })),
+            )
+          : div())
+      : div();
+
     const composer = this.chosen
       ? v_flex()
         .flex_none()
+        .max_h(430)
+        .overflow_y_scrollbar()
         .gap(8)
         .p(12)
         .rounded(10)
@@ -1974,7 +2566,19 @@ export default class NewTask extends View {
                 .on_click((_e, cx) => {
                   this.chosen = null;
                   if (this.baseOpen) this.baseInput.blur();
+                  if (this.ticketProjectOpen) this.ticketProjectInput.blur();
                   this.baseOpen = false;
+                  this.base = null;
+                  this.ticketProjectOpen = false;
+                  this.ticketProject = null;
+                  this.ticketProjectManual = false;
+                  this.ticketData = null;
+                  this.ticketBranch = "";
+                  this.ticketError = "";
+                  this.ticketLoading = false;
+                  this.ticketText = "";
+                  this.ticketGen++;
+                  try { this.ticketInput.set_value(""); } catch {}
                   this.action = "agent";
                   this.composerFocus = false;
                   this.runStop = null;
@@ -1984,69 +2588,8 @@ export default class NewTask extends View {
                 .child("Cancel"),
             ),
         )
-        .child(this.chosen?.kind === "new-worktree"
-          ? v_flex().gap(6)
-            .child(
-              own(h_flex())
-                .id("nt-base")
-                .h(34)
-                .w_full()
-                .flex_none()
-                .px(9)
-                .gap(7)
-                .rounded(8)
-                .border_1()
-                .border_color(active("base") ? t.accent : t.input)
-                .bg(t.background)
-                .items_center()
-                .cursor_pointer()
-                .hover((el) => el.bg(t.hover))
-                .tooltip("Choose the base branch (Tab to it, Enter to open)")
-                .on_click((_e, cx) => this.toggleBase(cx))
-                .child(svg("mods/new-task/git-branch.svg").size(14).flex_none().text_color(t.dim))
-                .child(div().flex_none().text_size(11.5).text_color(t.dim).child("From"))
-                .child(div().flex_1().min_w(0).truncate().text_size(12.5)
-                  .text_color(t.foreground).child(this.chosen.base ?? "default branch"))
-                .child(svg("mods/new-task/chevron-right.svg").size(11).flex_none().text_color(t.dim)),
-            )
-            .when(this.baseOpen, (el) => el.child(
-              v_flex().gap(4).p(6).rounded(8).border_1().border_color(t.input).bg(t.background)
-                .child(
-                  h_flex().h(28).flex_none().px(7).gap(6).rounded(6).bg(t.surface).items_center()
-                    .child(svg("mods/new-task/search.svg").size(12).flex_none().text_color(t.dim))
-                    .child(Input.new(this.baseInput).flex_1().h_full().text_size(11.5).text_color(t.foreground)),
-                )
-                .child(
-                  v_flex().id("nt-bases")
-                    .h(Math.min(168, Math.max(28, baseRows.length * 24)))
-                    .min_h(0).overflow_y_scrollbar()
-                    .track_scroll(this.baseScroll)
-                    .when(baseRows.length === 0, (el) => el.child(
-                      div().px(6).py(4).text_size(11).text_color(t.dim)
-                        .child(this.baseLoading ? "Loading branches…" : "No matching branches"),
-                    ))
-                    .children(baseRows.map((base, index) => {
-                      const on = index === this.baseAt;
-                      const current = base === this.chosen.base;
-                      return own(h_flex())
-                        .id(`nt-base-${base}`)
-                        .h(24)
-                        .px(6)
-                        .gap(6)
-                        .rounded(5)
-                        .items_center()
-                        .cursor_pointer()
-                        .when(on, (row) => row.bg(t.selected))
-                        .hover((row) => row.bg(t.hover))
-                        .on_click((_e, cx) => this.pickBase(base, cx))
-                        .child(svg("mods/new-task/git-branch.svg").size(11).flex_none().text_color(on ? t.foreground : t.dim))
-                        .child(div().flex_1().truncate().text_size(11.5).text_color(on ? t.foreground : t.muted).child(base))
-                        .when(current, (row) => row.child(svg("mods/new-task/check.svg").size(11).flex_none().text_color(t.done)));
-                    })),
-                ),
-            ))
-          : div())
-        .when(!isNewWorktree, (el) => el.child(
+        .child(baseBlock)
+        .child(
           h_flex().gap(6).items_center().flex_wrap()
             .child(div().text_size(10.8).text_color(t.dim).child("Run"))
             .child(actionChip("agent", agent?.name ?? "Claude Code", agent ? agentIcon(agent) : null))
@@ -2074,86 +2617,128 @@ export default class NewTask extends View {
                 (cx) => this.toggleDefine(cx),
                 this.defineFocus,
               ),
-            ),
-        ))
-        .child(defining
-          ? h_flex().gap(8).items_center()
-            .child(h_flex().flex_1().h(34).px(9).gap(7).rounded(8).border_1().border_color(t.input).bg(t.background).items_center()
-              .child(svg("mods/new-task/terminal.svg").size(14).flex_none().text_color(t.dim))
-              .child(Input.new(this.taskCommandInput).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
-            .child(
-              press(
-                own(h_flex())
-                  .id("nt-save-task")
-                  .h(34)
-                  .px(14)
-                  .gap(6)
-                  .rounded(8)
-                  .bg(this.busy ? t.raised : t.solid)
-                  .items_center()
-                  .cursor_pointer()
-                  .hover((el) => el.bg(t.accent))
-                  .tab_index(20)
-                  .on_click((_e, cx) => this.saveTask(cx))
-                  .child(div().text_size(12).text_color(t.solid_foreground).child("⏎"))
-                  .child(div().text_size(12).font_medium().text_color(t.solid_foreground).child("Add & run")),
-                (cx) => this.saveTask(cx),
-                this.saveFocus,
-              ),
             )
-          : h_flex().gap(8).items_center()
-            .child(
-              h_flex().flex_1().h(34).px(9).gap(7).rounded(8).border_1()
-                .border_color(active("message") ? t.accent : t.input)
-                .bg(t.background).items_center()
-                .child(svg("mods/new-task/terminal.svg").size(14).flex_none().text_color(t.dim))
-                .child(Input.new(prompt).flex_1().h_full().text_size(12.5).text_color(t.foreground)),
-            )
-            .child(
-              press(
-                own(h_flex())
-                  .id("nt-create")
-                  .h(34)
-                  .px(14)
-                  .gap(6)
-                  .rounded(8)
-                  .bg(this.busy ? t.raised : t.solid)
-                  .items_center()
-                  .cursor_pointer()
-                  .hover((el) => el.bg(t.accent))
-                  .tab_index(20)
-                  .on_click((_e, cx) => this.primaryAction(cx))
-                  .child(div().text_size(12).text_color(t.solid_foreground).child("⏎"))
-                  .child(div().text_size(12).font_medium().text_color(t.solid_foreground).child(submitLabel)),
-                (cx) => this.primaryAction(cx),
-                this.createFocus,
-              ),
-            )
-            .when(isNewWorktree, (el) => el.child(
-              press(
-                own(h_flex())
-                  .id("nt-open-terminal")
-                  .h(34)
-                  .px(10)
-                  .gap(6)
-                  .rounded(8)
-                  .bg(t.raised)
-                  .items_center()
-                  .cursor_pointer()
-                  .hover((btn) => btn.bg(t.hover))
-                  .on_click((_e, cx) => this.openTerminal(cx))
-                  .child(svg("mods/new-task/terminal.svg").size(13).flex_none().text_color(t.muted))
-                  .child(div().text_size(11.5).text_color(t.muted).child("Open terminal")),
-                (cx) => this.openTerminal(cx),
-                this.terminalFocus,
-              ),
-            )),
+            .child(canTicket ? stopChip(
+              "ticket",
+              "+ Ticket",
+              svg("mods/new-task/server.svg").size(12).flex_none()
+                .text_color(active("ticket") ? t.solid_foreground : t.muted),
+              active("ticket"),
+              (cx) => this.openTicket(cx),
+              "Work a duck-force ticket (DF or DF-123)",
+              this.ticketChipFocus,
+            ) : div())
+            .child(canWorktree ? stopChip(
+              "worktree",
+              "Worktree",
+              this.worktree
+                ? svg("mods/new-task/check.svg").size(12).flex_none().text_color(t.solid_foreground)
+                : svg("mods/new-task/git-branch.svg").size(12).flex_none().text_color(t.muted),
+              this.worktree,
+              (cx) => this.toggleWorktree(cx),
+              this.worktree
+                ? "Create a worktree for the agent (remembered)"
+                : "Start the agent in the main checkout (remembered)",
+              this.worktreeFocus,
+            ) : div()),
         )
-        .when(isNewWorktree, (el) => el.child(
-          div().px(2).text_size(10.8).text_color(t.dim)
-            .child(branchPreview ? `Branch: ${branchPreview}` : "The task text names the branch"),
-        ))
+        .child(ticketing
+          ? ticketForm
+          : defining
+            ? h_flex().gap(8).items_center()
+              .child(h_flex().flex_1().h(34).px(9).gap(7).rounded(8).border_1().border_color(t.input).bg(t.background).items_center()
+                .child(svg("mods/new-task/terminal.svg").size(14).flex_none().text_color(t.dim))
+                .child(Input.new(this.taskCommandInput).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
+              .child(
+                press(
+                  own(h_flex())
+                    .id("nt-save-task")
+                    .h(34)
+                    .px(14)
+                    .gap(6)
+                    .rounded(8)
+                    .bg(this.busy ? t.raised : t.solid)
+                    .items_center()
+                    .cursor_pointer()
+                    .hover((el) => el.bg(t.accent))
+                    .tab_index(20)
+                    .on_click((_e, cx) => this.saveTask(cx))
+                    .child(div().text_size(12).text_color(t.solid_foreground).child("⏎"))
+                    .child(div().text_size(12).font_medium().text_color(t.solid_foreground).child("Add & run")),
+                  (cx) => this.saveTask(cx),
+                  this.saveFocus,
+                ),
+              )
+            : h_flex().gap(8).items_center()
+              .child(
+                h_flex().flex_1().h(34).px(9).gap(7).rounded(8).border_1()
+                  .border_color(active("message") ? t.accent : t.input)
+                  .bg(t.background).items_center()
+                  .child(svg("mods/new-task/terminal.svg").size(14).flex_none().text_color(t.dim))
+                  .child(Input.new(prompt).flex_1().h_full().text_size(12.5).text_color(t.foreground)),
+              )
+              .child(
+                press(
+                  own(h_flex())
+                    .id("nt-create")
+                    .h(34)
+                    .px(14)
+                    .gap(6)
+                    .rounded(8)
+                    .bg(this.busy ? t.raised : t.solid)
+                    .items_center()
+                    .cursor_pointer()
+                    .hover((el) => el.bg(t.accent))
+                    .tab_index(20)
+                    .on_click((_e, cx) => this.primaryAction(cx))
+                    .child(div().text_size(12).text_color(t.solid_foreground).child("⏎"))
+                    .child(div().text_size(12).font_medium().text_color(t.solid_foreground).child(submitLabel)),
+                  (cx) => this.primaryAction(cx),
+                  this.createFocus,
+                ),
+              ),
+        )
+        .child(canWorktree && this.worktree && !ticketing && this.action === "agent"
+          ? div().px(2).text_size(10.8).text_color(t.dim)
+            .child(branchPreview ? `Branch: ${branchPreview}` : "The task text names the branch")
+          : div())
       : null;
+
+    // The project picker takes the main list while it is open, so a long list
+    // of projects cannot push the ticket form out of the dialog.
+    const projectPicker = v_flex()
+      .id("nt-ticket-projects")
+      .flex_1()
+      .min_h(0)
+      .overflow_y_scrollbar()
+      .track_scroll(this.ticketProjectScroll)
+      .child(div().px(4).py(6).text_size(11).font_semibold().text_color(t.dim).child("Choose a project"))
+      .when(ticketRows.length === 0, (el) => el.child(
+        div().px(10).py(6).text_size(11.5).text_color(t.dim).child("No matching projects"),
+      ))
+      .children(ticketRows.map((project, index) => {
+        const on = index === this.ticketProjectAt;
+        const current = project.path === ticketProject?.path;
+        return own(h_flex())
+          .id(`nt-ticket-project-${project.path}`)
+          .h(40)
+          .mx(4)
+          .px(10)
+          .gap(8)
+          .rounded(7)
+          .items_center()
+          .cursor_pointer()
+          .when(on, (row) => row.bg(t.selected))
+          .hover((row) => row.bg(t.hover))
+          .on_click((_e, cx) => this.pickTicketProject(project, cx))
+          .child(svg("mods/new-task/folder.svg").size(14).flex_none().text_color(t.muted))
+          .child(
+            v_flex().flex_1().min_w(0).gap(1)
+              .child(div().truncate().text_size(12).text_color(t.foreground).child(project.name))
+              .child(div().truncate().text_size(10.5).text_color(t.dim).child(project.repo ?? project.path)),
+          )
+          .when(current, (row) => row.child(svg("mods/new-task/check.svg").size(12).flex_none().text_color(t.done)));
+      }));
 
     return v_flex()
       .id("new-task")
@@ -2180,6 +2765,12 @@ export default class NewTask extends View {
       .on_key_down((e, cx) => {
         const k = e.key;
         if (k === "down" || k === "up") {
+          if (this.ticketProjectOpen) {
+            this.cycleTicketProject(k === "down" ? 1 : -1);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+          }
           if (this.baseOpen) {
             this.cycleBase(k === "down" ? 1 : -1);
             cx.stop_propagation();
@@ -2249,15 +2840,15 @@ export default class NewTask extends View {
       .when(this.loading, (el) => el.child(
         div().px(10).text_size(11.5).text_color(t.dim).child("Loading PRs, worktrees and projects…"),
       ))
-      .child(
-        v_flex()
+      .child(this.ticketProjectOpen
+        ? projectPicker
+        : v_flex()
           .id("nt-list")
           .flex_1()
           .min_h(0)
           .overflow_y_scrollbar()
           .track_scroll(this.scroll)
-          .children(rows.map(row)),
-      )
+          .children(rows.map(row)))
       .when(Boolean(composer), (el) => el.child(composer));
   }
 }
