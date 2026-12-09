@@ -15,7 +15,9 @@ import type { Register } from 'claude-code'
 // Suggested cores: lint/format ~1, typecheck/tests ~2, builds ~3, e2e ~4.
 // Installs (install/add/ci/i) are deliberately NOT here — they are not heavy.
 const HEAVY: ReadonlyArray<{ re: RegExp; cores: number }> = [
-  { re: /\bplaywright\b|\bpw\b\s+test|\bcypress\b|\be2e\b/, cores: 4 },
+  // Playwright only when running the test runner: `playwright-cli network` and
+  // friends are a lightweight browser CLI, not a suite.
+  { re: /\bplaywright\s+test\b|\bpw\b\s+test\b|\bcypress\b|\be2e\b/, cores: 4 },
   { re: /\btsc\b[^\n]*--noemit|\btype-?check\b/i, cores: 2 },
   { re: /\b(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:build|compile)\b|\b(?:vite|next|nest|turbo(?:\s+run)?|nx|webpack|rollup|esbuild|tsup)\s+build\b|\btsc\b|\bcargo\s+build\b|\bgo\s+build\b/, cores: 3 },
   { re: /\b(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?test\b|\btest:[\w-]+|\bvitest\b|\bjest\b|\bmocha\b|\bpytest\b|\bgo\s+test\b|\bcargo\s+test\b|\brspec\b|\bphpunit\b/, cores: 2 },
