@@ -6,7 +6,7 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
   agents, terminals, panes, spaces, run, theme, openOverlay, setAgentOrder,
   keys, window as win, exec, notify, checking, layout, shared, focused,
-  knownAgents, nextCommand, appHome, readTextFile, writeTextFile, hc,
+  knownAgents, nextCommand, appHome, readTextFile, writeTextFile, hc, home,
 } from "herdr";
 
 const randomId = (prefix) =>
@@ -152,11 +152,68 @@ function icon(p, size, color) {
     : image(p.icon).w(size).h(size).flex_none();
 }
 
-function statusGlyph(t, status) {
+// The heavy-queue state (written by `hq`): one entry per queued command. Build
+// a map of terminal address -> { state, position, cores }. Waiting position is
+// the 1-based rank within the waiting list by seq. A terminal with more than one
+// entry shows its active one, else its earliest-waiting one.
+function parseQueue(raw) {
+  const map = new Map();
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return map;
+  }
+  const entries = Array.isArray(data?.entries) ? data.entries : [];
+  const waiting = entries
+    .filter((e) => e.state === "waiting")
+    .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  const pos = new Map(waiting.map((e, i) => [e.id, i + 1]));
+  for (const e of entries) {
+    if (!e.terminal) continue;
+    const info = e.state === "active"
+      ? { state: "active", cores: e.cores }
+      : { state: "waiting", position: pos.get(e.id), cores: e.cores };
+    const prev = map.get(e.terminal);
+    const better = !prev
+      || (info.state === "active" && prev.state !== "active")
+      || (info.state === "waiting" && prev.state === "waiting"
+          && (info.position ?? Infinity) < (prev.position ?? Infinity));
+    if (better) map.set(e.terminal, info);
+  }
+  return map;
+}
+
+// A circle badge that takes over the glyph while a session is in the queue, in
+// the pending colour (`working`, the gold the heavy queue uses): waiting shows
+// its position in a filled circle with the number in the background colour;
+// active is the same circle with a ring (reads as "running heavy"), no number.
+function queueBadge(t, q) {
+  const color = t.working;
+  if (q.state === "active") {
+    return div().size(14).flex_none().rounded(7).bg(color).border(2).border_color(`${color}66`);
+  }
+  return div().size(14).flex_none().rounded(7).bg(color)
+    .flex().items_center().justify_center()
+    .child(div().text_size(9).font_semibold().line_height(9).text_color(t.background)
+      .child(String(q.position ?? "")));
+}
+
+function statusGlyph(t, status, q) {
+  if (q) return queueBadge(t, q);
   if (status === "working") return svg("mods/agent-bar/spinner.svg").size(13).flex_none().text_color(t.working).spin(900);
   if (status === "blocked") return div().size(8).flex_none().rounded(4).bg(t.blocked);
   if (status === "done") return div().size(8).flex_none().rounded(4).bg(t.done);
   return div().size(8).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
+}
+
+// The one-line queue state for a card/row tooltip, or "" when off-queue.
+function queueTooltip(q) {
+  if (!q) return "";
+  const cores = `${q.cores} core${q.cores === 1 ? "" : "s"}`;
+  return q.state === "active"
+    ? `\nQueue: running (${cores})`
+    : `\nQueue: waiting #${q.position} (${cores})`;
 }
 
 function portOf(addr) {
@@ -259,6 +316,7 @@ function shortcut(action) {
 export default class AgentBar extends View {
   init(_props, cx) {
     this.servers = new Map();
+    this.queue = new Map();   // terminal address -> { state, position, cores }
     this.scanning = false;
     this.scroll = ScrollHandle.new();     // the card area's width, for the grid
     this.termScroll = ScrollHandle.new(); // the terminal column scrolls alone
@@ -335,6 +393,12 @@ export default class AgentBar extends View {
         this.servers = await scanServers();
       } catch {
         this.servers = new Map();
+      }
+      try {
+        const raw = await readTextFile(`${home()}/.heavy-queue/state.json`);
+        this.queue = raw ? parseQueue(raw) : new Map();
+      } catch {
+        this.queue = new Map();   // no queue state yet: no badges
       }
       this.scanning = false;
       cx.notify();
@@ -419,6 +483,7 @@ export default class AgentBar extends View {
     const t = theme();
     const w = win() ?? {};
     const focus = focused();
+    const queue = this.queue ?? new Map();
     const all = agents();
     const terms = terminals();
     const paneMap = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p.pane]));
@@ -516,6 +581,7 @@ export default class AgentBar extends View {
     const terminalRow = (term) => {
       const pane = paneMap.get(term.address) ?? null;
       const servers = attached.get(term.address) ?? [];
+      const q = queue.get(term.address) ?? null;
       const info = tabInfo.get(term.labels?.["herdr.tab"] ?? term.tab);
       const path = paneCwd.get(pane) ?? info?.space?.folder ?? null;
       const folder = folderNameOf(path) ?? nameOf(term.address);
@@ -538,7 +604,7 @@ export default class AgentBar extends View {
         .bg(isFocused ? `${t.accent}2e` : t.surface)
         .cursor_pointer()
         .hover((el) => el.bg(isFocused ? `${t.accent}3d` : t.hover))
-        .tooltip(`${path ?? folder}${link ? `\nunder ${nameOf(link)}` : ""}${term.status ? `\n${term.status}` : ""}`)
+        .tooltip(`${path ?? folder}${link ? `\nunder ${nameOf(link)}` : ""}${term.status ? `\n${term.status}` : ""}${queueTooltip(q)}`)
         .on_click(() => pane
           ? run("pane.focus", { pane })
           : run("terminal.peek", { terminal: term.address }))
@@ -548,8 +614,9 @@ export default class AgentBar extends View {
         }))
         .child(
           h_flex().gap(5).items_center()
-            .when(Boolean(term.status), (el) => el.child(statusGlyph(t, term.status)))
-            .when(!term.status, (el) => el.child(
+            .when(Boolean(q), (el) => el.child(statusGlyph(t, term.status, q)))
+            .when(!q && Boolean(term.status), (el) => el.child(statusGlyph(t, term.status)))
+            .when(!q && !term.status, (el) => el.child(
               div().size(8).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim),
             ))
             .when(Boolean(pic), (el) => el.child(pic))
@@ -568,6 +635,7 @@ export default class AgentBar extends View {
 
     const card = (a) => {
       const name = nameOf(a.address);
+      const q = queue.get(a.address) ?? null;
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       const pic = icon(a.program, 15, t.foreground);
       const tab = a.tab_name && !/^\d+$/.test(a.tab_name) ? a.tab_name : null;
@@ -593,7 +661,7 @@ export default class AgentBar extends View {
         .bg(a.focused ? `${t.accent}2e` : t.surface)
         .cursor_pointer()
         .hover((el) => el.bg(a.focused ? `${t.accent}3d` : t.hover))
-        .tooltip(`${name}${project ? `\n${project}` : ""}\n${where}${machine ? ` · ${machine}` : ""}${link ? `\nunder ${nameOf(link)}` : ""}`)
+        .tooltip(`${name}${project ? `\n${project}` : ""}\n${where}${machine ? ` · ${machine}` : ""}${link ? `\nunder ${nameOf(link)}` : ""}${queueTooltip(q)}`)
         .on_click(() => run("pane.focus", { pane: a.pane }))
         .on_mouse_down("right", () => openOverlay({
           mod: "menu", kind: "popup", width: 200,
@@ -608,7 +676,7 @@ export default class AgentBar extends View {
         ))
         .child(
           h_flex().gap(6).items_center()
-            .child(statusGlyph(t, a.status))
+            .child(statusGlyph(t, a.status, q))
             .when(Boolean(pic), (el) => el.child(pic))
             .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium()
               .text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(name))

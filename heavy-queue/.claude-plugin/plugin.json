@@ -1,0 +1,7 @@
+{
+  "name": "heavy-queue",
+  "version": "0.1.0",
+  "description": "Serialises heavy commands (tests, builds, lint) across parallel Claude sessions through a shared CPU-core budget, so several worktrees don't thrash the machine at once.",
+  "author": { "name": "SimeonC" },
+  "license": "MIT"
+}

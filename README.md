@@ -21,6 +21,14 @@ skills/herdr-tasks/                       a Claude skill for editing tasks.json
 skills/markdown-preview/                  a Claude skill that opens the preview
 ```
 
+One of these is a **Claude Code plugin**, not a Herdr mod, installed separately
+(see below):
+
+```
+heavy-queue/        a Claude plugin that serialises heavy commands (tests,
+                    builds, lint) across sessions through a shared core budget
+```
+
 ## Install
 
 ```sh
@@ -83,6 +91,33 @@ changes. When you are happy with one:
 It copies each mod and the layout from the live config back into this repo, per
 `items.conf`. `keys.json` files and the skill are hand-written here and are not
 synced.
+
+## Heavy-command queue
+
+`heavy-queue/` is a **Claude Code plugin** (not a Herdr mod, so `install.sh`
+does not touch it). Running several Claude sessions/worktrees at once thrashes
+the machine when more than one fires a heavy command (tests, builds, lint) at
+the same time. The plugin serialises them through a shared, machine-wide
+**CPU-core budget** (default = CPU count): each task asks for N cores and runs
+only while its cores fit, so a budget of 4 runs `1+3` or `2+2` at once.
+
+Install it from this repo's marketplace, at the prompt of a terminal session:
+
+```sh
+/plugin install heavy-queue --marketplace SimeonC/herdr-mods
+```
+
+It puts an `hq` CLI on `PATH`, pre-warms every session to run heavy commands as
+`hq -c <cores> -- <cmd>`, and nudges (denies) an un-queued heavy command with
+the exact wrapped form to re-run. Inspect the queue with `hq status`. See
+`heavy-queue/RECIPE.md` for the full mechanism, core weights, and bypasses
+(`# noqueue`, `HQ_SKIP=1`).
+
+The **agent bar** reads the queue state (`~/.heavy-queue/state.json`) and shows
+each in-queue session's state on its card: an outlined circle with the waiting
+position, or a filled circle while it holds cores. Off-queue cards keep their
+normal status glyph. This ships with the `agent-bar` mod, so a plain
+`./install.sh` is all it needs.
 
 ## Task chips
 

@@ -1,0 +1,7 @@
+{
+  "name": "herdr-mods",
+  "owner": { "name": "SimeonC" },
+  "plugins": [
+    { "name": "heavy-queue", "source": "./heavy-queue" }
+  ]
+}
