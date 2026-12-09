@@ -1102,7 +1102,7 @@ export default class NewTask extends View {
 
   /// The Run row: the agent chip, the group's task chips, Terminal, + Task and
   /// + Ticket, plus the base row when it is on. The Worktree toggle is not a
-  /// stop: it sits beside the Run group and `w` toggles it.
+  /// stop: it sits beside the Run group and `alt-w` toggles it.
   runIds() {
     if (!this.chosen) return [];
     const ids = [...this.actionOptions(), "__terminal", "define"];
@@ -2669,7 +2669,7 @@ export default class NewTask extends View {
                 ? "Create a worktree for the agent (remembered)"
                 : "Start the agent in the main checkout (remembered)",
               this.worktreeFocus,
-              "w",
+              "⌥W",
             ) : div()),
         )
         .child(ticketing
@@ -2794,9 +2794,10 @@ export default class NewTask extends View {
       })
       .on_key_down((e, cx) => {
         const k = e.key;
-        // A text input swallows the key first, so this only fires when the
-        // composer's chips hold the keyboard: typing "w" still types.
-        if (k === "w" && this.canWorktree() && !this.ticketProjectOpen && !this.baseOpen) {
+        // Alt+W, so a plain "w" can still be typed in the prompt. A text input
+        // swallows keys first, so this fires when the composer's chips hold the
+        // keyboard.
+        if (e.keystroke === "alt-w" && this.canWorktree() && !this.ticketProjectOpen && !this.baseOpen) {
           this.toggleWorktree(cx);
           cx.stop_propagation();
           cx.notify();

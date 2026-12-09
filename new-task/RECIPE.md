@@ -34,8 +34,8 @@ An 880×720 dialog, top to bottom:
   Enter runs it or opens the form. A **Terminal** run opens a shell in the
   chosen checkout and its prompt is an optional command to run there. A task
   with `acceptsTask` shows an **Extra instructions (optional)** field instead.
-- **Worktree** is a remembered toggle, not a Tab stop: `w` toggles it (a focused
-  text field still gets the letter), and clicking it leaves the Run row's
+- **Worktree** is a remembered toggle, not a Tab stop: `alt-w` toggles it (a
+  plain `w` stays available to the prompt), and clicking it leaves the Run row's
   selected stop where it was. When on, an agent or ticket run first creates a
   worktree from the project's **From** base (the base row appears under the Run
   row). It applies to agent and + Ticket runs; task chips and Terminal stay in
