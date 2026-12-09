@@ -204,25 +204,22 @@ function parseQueue(raw) {
   return q;
 }
 
-// A circle badge that takes over the glyph while a session is in the queue, in
-// the pending colour (`working`, the gold the heavy queue uses): waiting shows
-// its position in a filled circle with the number in the background colour;
-// active is the same circle with a ring (reads as "running heavy"), no number.
+// A circle badge that takes over the glyph while a session is waiting in the
+// queue, in the pending colour (`working`, the gold the heavy queue uses): a
+// filled circle with the waiting position in the background colour.
 function queueBadge(t, q) {
   const color = t.working;
-  if (q.state === "active") {
-    return div().size(14).flex_none().rounded(7).bg(color).border(2).border_color(`${color}66`);
-  }
   return div().size(14).flex_none().rounded(7).bg(color)
     .flex().items_center().justify_center()
     .child(div().text_size(9).font_semibold().line_height(9).text_color(t.background)
-      .child(String(q.position ?? "")));
+      .child(String(q.position)));
 }
 
 function statusGlyph(t, status, q) {
-  // A waiting entry with no position has no number to show: fall through to the
-  // normal status glyph (the working spinner) instead of a blank solid circle.
-  if (q && (q.state === "active" || q.position != null)) return queueBadge(t, q);
+  // The badge always carries a number. An active entry has no position, and a
+  // waiting entry with no position has no number either: both fall through to
+  // the normal status glyph rather than a blank solid circle.
+  if (q && q.position != null) return queueBadge(t, q);
   if (status === "working") return svg("mods/agent-bar/spinner.svg").size(13).flex_none().text_color(t.working).spin(900);
   if (status === "blocked") return div().size(8).flex_none().rounded(4).bg(t.blocked);
   if (status === "done") return div().size(8).flex_none().rounded(4).bg(t.done);
