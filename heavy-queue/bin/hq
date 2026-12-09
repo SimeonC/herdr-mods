@@ -110,6 +110,7 @@ def reconcile(data):
     that does not fit). Mutates data in place; any poller advances the shared
     state the same way, so a process promotes itself once the walk admits it."""
     cap = budget()
+    data["budget"] = cap  # persisted so the agent bar can show active/budget
     data["entries"] = [e for e in data["entries"] if alive(e.get("pid"))]
     active = sum(e["cores"] for e in data["entries"] if e.get("state") == "active")
     free = cap - active

@@ -2,7 +2,7 @@
 // other live terminal in a compact column on the right, each scrolling alone.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle, HoverCard } from "gpui-base";
 import {
   agents, terminals, panes, spaces, run, theme, openOverlay, setAgentOrder,
   keys, window as win, exec, notify, checking, layout, shared, focused,
@@ -155,14 +155,20 @@ function icon(p, size, color) {
 // The heavy-queue state (written by `hq`): one entry per queued command. Build
 // a map of terminal address -> { state, position, cores }. Waiting position is
 // the 1-based rank within the waiting list by seq. A terminal with more than one
-// entry shows its active one, else its earliest-waiting one.
+// entry shows its active one, else its earliest-waiting one. Also carries what
+// the header badge and its hover card need: the full task list and totals.
+const emptyQueue = () => ({
+  byTerminal: new Map(), loaded: false, tasks: [],
+  active: 0, activeCores: 0, waiting: 0, budget: null,
+});
+
 function parseQueue(raw) {
-  const map = new Map();
+  const q = emptyQueue();
   let data;
   try {
     data = JSON.parse(raw);
   } catch {
-    return map;
+    return q;
   }
   const entries = Array.isArray(data?.entries) ? data.entries : [];
   const waiting = entries
@@ -174,14 +180,28 @@ function parseQueue(raw) {
     const info = e.state === "active"
       ? { state: "active", cores: e.cores }
       : { state: "waiting", position: pos.get(e.id), cores: e.cores };
-    const prev = map.get(e.terminal);
+    const prev = q.byTerminal.get(e.terminal);
     const better = !prev
       || (info.state === "active" && prev.state !== "active")
       || (info.state === "waiting" && prev.state === "waiting"
           && (info.position ?? Infinity) < (prev.position ?? Infinity));
-    if (better) map.set(e.terminal, info);
+    if (better) q.byTerminal.set(e.terminal, info);
   }
-  return map;
+  const budget = Number(data?.budget);
+  q.loaded = true;
+  q.tasks = entries.map((e) => ({
+    id: e.id,
+    terminal: e.terminal ?? null,
+    state: e.state,
+    cores: Number(e.cores) || 0,
+    label: e.label || "",
+    position: e.state === "waiting" ? (pos.get(e.id) ?? null) : null,
+  }));
+  q.active = q.tasks.filter((e) => e.state === "active").length;
+  q.activeCores = q.tasks.reduce((n, e) => n + (e.state === "active" ? e.cores : 0), 0);
+  q.waiting = waiting.length;
+  q.budget = Number.isFinite(budget) && budget > 0 ? budget : null;
+  return q;
 }
 
 // A circle badge that takes over the glyph while a session is in the queue, in
@@ -320,7 +340,7 @@ function shortcut(action) {
 export default class AgentBar extends View {
   init(_props, cx) {
     this.servers = new Map();
-    this.queue = new Map();   // terminal address -> { state, position, cores }
+    this.queue = emptyQueue();   // terminal address -> { state, position, cores }, plus totals
     this.scanning = false;
     this.scroll = ScrollHandle.new();     // the card area's width, for the grid
     this.termScroll = ScrollHandle.new(); // the terminal column scrolls alone
@@ -400,9 +420,9 @@ export default class AgentBar extends View {
       }
       try {
         const raw = await readTextFile(`${home()}/.heavy-queue/state.json`);
-        this.queue = raw ? parseQueue(raw) : new Map();
+        this.queue = raw ? parseQueue(raw) : emptyQueue();
       } catch {
-        this.queue = new Map();   // no queue state yet: no badges
+        this.queue = emptyQueue();   // no queue state yet: no badges
       }
       this.scanning = false;
       cx.notify();
@@ -487,7 +507,8 @@ export default class AgentBar extends View {
     const t = theme();
     const w = win() ?? {};
     const focus = focused();
-    const queue = this.queue ?? new Map();
+    const queue = this.queue?.byTerminal ?? new Map();
+    const qinfo = this.queue ?? emptyQueue();
     const all = agents();
     const terms = terminals();
     const paneMap = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p.pane]));
@@ -791,6 +812,50 @@ export default class AgentBar extends View {
       .child(svg("mods/agent-bar/markdown.svg").size(12).flex_none().text_color(t.muted))
       .child(div().text_size(10.5).text_color(t.muted).child("Markdown"));
 
+    // The queue badge's hover card: CPU budget, then every task and the cores
+    // it asks for, with waiting tasks in their queue order.
+    const queueRow = (e) => h_flex()
+      .gap(5)
+      .items_center()
+      .child(div().w(18).flex_none().text_size(9.5)
+        .text_color(e.state === "active" ? t.working : t.dim)
+        .child(e.state === "active" ? "●" : `#${e.position ?? "?"}`))
+      .child(div().min_w(0).flex_1().truncate().text_size(10).text_color(t.foreground)
+        .child(e.label || "?"))
+      .child(div().flex_none().text_size(9.5).text_color(t.working).child(`${e.cores}c`))
+      .when(Boolean(e.terminal), (row) => row.child(
+        div().flex_none().max_w(80).truncate().text_size(9.5).text_color(t.dim).child(nameOf(e.terminal))));
+    const queueSection = (title, rows) => v_flex()
+      .gap(2)
+      .child(div().text_size(9).font_semibold().text_color(t.muted).child(title))
+      .children(rows);
+    const queueCard = () => v_flex()
+      .w(300)
+      .p(10)
+      .gap(7)
+      .rounded(8)
+      .border(1)
+      .border_color(t.border)
+      .bg(t.surface)
+      .child(v_flex()
+        .gap(1)
+        .child(div().text_size(11).font_semibold().text_color(t.foreground).child("Heavy queue"))
+        .child(div().text_size(10).text_color(t.dim).child([
+          qinfo.budget != null ? `${qinfo.budget} cores` : null,
+          `${qinfo.activeCores} in use`,
+          qinfo.budget != null ? `${Math.max(0, qinfo.budget - qinfo.activeCores)} free` : null,
+        ].filter(Boolean).join(" · "))))
+      .when(qinfo.active > 0, (el) => el.child(queueSection(
+        `Running · ${qinfo.active}`,
+        qinfo.tasks.filter((e) => e.state === "active").map(queueRow))))
+      .when(qinfo.waiting > 0, (el) => {
+        const rows = qinfo.tasks
+          .filter((e) => e.state === "waiting")
+          .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+        const cores = rows.reduce((n, e) => n + e.cores, 0);
+        return el.child(queueSection(`Waiting · ${rows.length} · ${cores} cores`, rows.map(queueRow)));
+      });
+
     const inverted = isInverted(layout());
     const invertHint = shortcut("tasks-pane.toggleInvert");
     const collapseHint = shortcut("tasks-pane.toggleCollapse");
@@ -841,11 +906,33 @@ export default class AgentBar extends View {
         div().px(6).h(20).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold()
           .text_color(t.blocked).flex().items_center().child(`${needs} needs you`),
       ))
-      .child(div().text_size(10.5).text_color(t.dim).child(`${all.length} ${all.length === 1 ? "agent" : "agents"}`))
+      .child(h_flex()
+        .gap(3)
+        .items_center()
+        .tooltip(`${all.length} agent session${all.length === 1 ? "" : "s"}`)
+        .child(div().text_size(10.5).text_color(t.dim).child(String(all.length)))
+        .child(icon(this.agent, 12, t.muted)
+          ?? svg("mods/agent-bar/plus.svg").size(11).flex_none().text_color(t.dim)))
       .when(shells.length + transient.length > 0, (el) => {
         const n = shells.length + transient.length;
-        return el.child(div().text_size(10.5).text_color(t.dim).child(`${n} ${n === 1 ? "terminal" : "terminals"}`));
+        return el.child(h_flex()
+          .gap(3)
+          .items_center()
+          .tooltip(`${n} terminal${n === 1 ? "" : "s"}`)
+          .child(div().text_size(10.5).text_color(t.dim).child(String(n)))
+          .child(svg("mods/agent-bar/terminal.svg").size(12).flex_none().text_color(t.muted)));
       })
+      .when(qinfo.loaded, (el) => el.child(
+        HoverCard.new("ab-queue")
+          .open_delay(200)
+          .anchor("bottom_left")
+          .trigger(h_flex()
+            .gap(3)
+            .items_center()
+            .child(div().text_size(10.5).text_color(t.dim).child(String(qinfo.tasks.length)))
+            .child(svg("mods/agent-bar/queue.svg").size(12).flex_none().text_color(t.working)))
+          .content(queueCard()),
+      ))
       .child(markdownButton)
       .child(iconButton("ab-flip", "swap-vertical", () => run("tasks-pane.toggleInvert"),
         withHint(inverted ? "Move the bar to the top" : "Move the bar to the bottom", invertHint)))
