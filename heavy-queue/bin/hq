@@ -13,6 +13,7 @@ read-modify-write and written atomically.
 
 Usage:
   hq -c N [--label L] -- <cmd...>   enqueue, wait for cores, run <cmd>, pass through exit
+  hq --skip -- <cmd...>             run <cmd> now, bypassing the queue
   hq status [--json]                budget, active holders, waiting positions
 """
 
@@ -232,6 +233,32 @@ def run(cores, label, cmd):
     return rc
 
 
+def skip(cmd):
+    """Run cmd immediately, without enqueuing: the explicit bypass."""
+    if not cmd:
+        sys.stderr.write("hq: nothing to run (expected `hq --skip -- <cmd>`)\n")
+        return 2
+    try:
+        proc = subprocess.Popen(cmd)
+    except FileNotFoundError:
+        sys.stderr.write("hq: command not found: %s\n" % cmd[0])
+        return 127
+
+    def forward(signum, frame):
+        try:
+            proc.send_signal(signum)
+        except Exception:
+            pass
+
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, forward)
+    while True:
+        try:
+            return proc.wait()
+        except KeyboardInterrupt:
+            continue  # forwarded to the child; wait for it to exit
+
+
 def status(as_json):
     cap = budget()
     with locked():
@@ -284,6 +311,7 @@ def main(argv):
 
     cores = 1
     label = None
+    bypass = False
     i = 0
     while i < len(args):
         a = args[i]
@@ -307,9 +335,12 @@ def main(argv):
         elif a in ("-h", "--help"):
             sys.stdout.write(HELP)
             return 0
+        elif a == "--skip":
+            bypass = True
+            i += 1
         else:
             break  # first bare word begins the command (no `--` given)
-    return run(cores, label, args[i:])
+    return skip(args[i:]) if bypass else run(cores, label, args[i:])
 
 
 if __name__ == "__main__":

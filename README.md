@@ -111,7 +111,7 @@ It puts an `hq` CLI on `PATH`, pre-warms every session to run heavy commands as
 `hq -c <cores> -- <cmd>`, and nudges (denies) an un-queued heavy command with
 the exact wrapped form to re-run. Inspect the queue with `hq status`. See
 `heavy-queue/RECIPE.md` for the full mechanism, core weights, and bypasses
-(`# noqueue`, `HQ_SKIP=1`).
+(`hq --skip`, `HQ_SKIP=1`).
 
 The **agent bar** reads the queue state (`~/.heavy-queue/state.json`) and shows
 each in-queue session's state on its card: an outlined circle with the waiting

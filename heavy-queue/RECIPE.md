@@ -61,6 +61,7 @@ Three parts:
 
 ```sh
 hq -c N [--label L] -- <cmd...>   # enqueue, wait for N cores, run, pass through exit
+hq --skip -- <cmd...>             # run now, bypassing the queue
 hq status [--json]                # budget, running holders, waiting positions
 ```
 
@@ -78,8 +79,9 @@ hq status [--json]                # budget, running holders, waiting positions
 
 ## Bypass
 
-A command is left alone (not nudged) when it is already going through `hq`, when
-it is prefixed with `HQ_SKIP=1`, or when it ends with a `# noqueue` comment.
+A command is left alone (not nudged) when it is already going through `hq` (use
+`hq --skip -- <cmd>` to run it now without queueing) or when it is prefixed with
+`HQ_SKIP=1`.
 
 ## Built from
 
@@ -93,7 +95,7 @@ it is prefixed with `HQ_SKIP=1`, or when it ends with a `# noqueue` comment.
 
 - The nudge matches a pattern list in `register.ts` (easy to edit). It is a
   guardrail, not a sandbox: a heavy command it doesn't recognise runs un-queued,
-  and `# noqueue` / `HQ_SKIP=1` opt out on purpose.
+  and `hq --skip` / `HQ_SKIP=1` opt out on purpose.
 - `hq` is POSIX-only (`fcntl`). The budget is per-machine; separate machines
   have separate budgets.
 - The symlink assumes `~/.local/bin` is on `PATH` (it is for `hc`/`herdr`). If
@@ -107,7 +109,7 @@ it is prefixed with `HQ_SKIP=1`, or when it ends with a `# noqueue` comment.
 - `claude plugin validate heavy-queue` passes.
 - In a session with the plugin loaded: the pre-warm section is in the system
   prompt, `hq` resolves on `PATH`, a bare `pnpm test` is denied with the wrapped
-  command, and `hq -c 2 -- pnpm test`, `ls`, and `pnpm test # noqueue` pass.
+  command, and `hq -c 2 -- pnpm test`, `ls`, and `hq --skip -- pnpm test` pass.
 - With `HQ_MAX_CORES=4`: `hq -c 3 -- sleep 5` + `hq -c 2 -- sleep 5` runs one and
   makes the other wait; `1+3` and `2+2` pairs run together; `hq status --json`
   positions are right; a `kill -9` of a holder frees its cores for a waiter.

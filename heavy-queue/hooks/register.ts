@@ -24,13 +24,12 @@ const HEAVY: ReadonlyArray<{ re: RegExp; cores: number }> = [
   { re: /\boxlint\b|\beslint\b|\bstylelint\b|\boxfmt\b|\bprettier\b|\bbiome\b|\bruff\b|\brubocop\b|\b(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:lint|format|fmt)\b/, cores: 1 },
 ]
 
-// Bypass: already going through hq, an explicit skip, or an opt-out comment.
+// Bypass: already going through hq (`hq --skip -- …` included), or HQ_SKIP=1.
 const VIA_HQ = /(?:^|[\s;&|(])hq\s+/
 const SKIP_ENV = /\bHQ_SKIP=1\b/
-const NOQUEUE = /#\s*noqueue\s*$/
 
 function heavyCores(command: string): number | null {
-  if (VIA_HQ.test(command) || SKIP_ENV.test(command) || NOQUEUE.test(command.trim())) return null
+  if (VIA_HQ.test(command) || SKIP_ENV.test(command)) return null
   for (const { re, cores } of HEAVY) if (re.test(command)) return cores
   return null
 }
@@ -51,7 +50,7 @@ const POLICY = [
   '',
   'Installs (pnpm install, npm ci, …) are NOT heavy — run them normally.',
   'Inspect the queue any time with `hq status` (`--json` for the raw state).',
-  'If a command only looks heavy, bypass once with a trailing ` # noqueue`.',
+  'If a command only looks heavy, bypass once with `hq --skip -- <command>`.',
 ].join('\n')
 
 export const register: Register = (on) => {
@@ -85,7 +84,7 @@ export const register: Register = (on) => {
         `heavy-queue: heavy commands share a CPU-core budget across sessions — ` +
         `run this through the queue instead:\n\n  ${wrapped}\n\n` +
         `(${cores} core${cores === 1 ? '' : 's'}; adjust -c if needed: lint ~1, tests ~2, builds ~3, e2e ~4.) ` +
-        `If it only looks heavy, re-run with a trailing " # noqueue" or HQ_SKIP=1.`,
+        `If it only looks heavy, re-run as: hq --skip -- ${command.trim()}`,
     }
   }).catch(($, e, next) => next(e)) // a guardrail: if the guard fails, allow the command
 }
