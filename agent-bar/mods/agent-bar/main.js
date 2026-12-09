@@ -200,7 +200,9 @@ function queueBadge(t, q) {
 }
 
 function statusGlyph(t, status, q) {
-  if (q) return queueBadge(t, q);
+  // A waiting entry with no position has no number to show: fall through to the
+  // normal status glyph (the working spinner) instead of a blank solid circle.
+  if (q && (q.state === "active" || q.position != null)) return queueBadge(t, q);
   if (status === "working") return svg("mods/agent-bar/spinner.svg").size(13).flex_none().text_color(t.working).spin(900);
   if (status === "blocked") return div().size(8).flex_none().rounded(4).bg(t.blocked);
   if (status === "done") return div().size(8).flex_none().rounded(4).bg(t.done);
@@ -213,7 +215,9 @@ function queueTooltip(q) {
   const cores = `${q.cores} core${q.cores === 1 ? "" : "s"}`;
   return q.state === "active"
     ? `\nQueue: running (${cores})`
-    : `\nQueue: waiting #${q.position} (${cores})`;
+    : q.position != null
+      ? `\nQueue: waiting #${q.position} (${cores})`
+      : `\nQueue: waiting (${cores})`;
 }
 
 function portOf(addr) {
@@ -464,7 +468,7 @@ export default class AgentBar extends View {
       .tooltip(`${s.url}\nClick to focus the terminal; ↗ opens the link`)
       .on_click((_e, cx) => { cx.stop_propagation(); this.focusTerminal(s); })
       .child(svg("mods/agent-bar/server.svg").size(9).flex_none().text_color(t.dim))
-      .child(div().flex_1().min_w(0).truncate().text_size(9.5).text_color(t.muted).child(chipLabel(s)))
+      .child(div().flex_1().min_w(0).truncate().line_height(1.4).text_size(9.5).text_color(t.muted).child(chipLabel(s)))
       .child(
         own(div())
           .id(`tc-open-${s.term.address}-${s.port}`)
@@ -621,7 +625,7 @@ export default class AgentBar extends View {
             ))
             .when(Boolean(pic), (el) => el.child(pic))
             .when(!pic, (el) => el.child(svg("mods/agent-bar/terminal.svg").size(13).flex_none().text_color(t.muted)))
-            .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium()
+            .child(div().flex_1().min_w(0).truncate().line_height(1.4).text_size(11.5).font_medium()
               .text_color(isFocused ? t.foreground : t.muted).child(label)),
         )
         .when(servers.length > 0, (el) => el.child(portGrid(servers)));
@@ -667,24 +671,27 @@ export default class AgentBar extends View {
           mod: "menu", kind: "popup", width: 200,
           props: { tab: "pane", target: { pane: a.pane, terminal: a.address } },
         }))
+        // The default line height does not scale with the app's zoom, so a card's
+        // text clips at the bottom when zoomed in; an explicit multiplier scales.
         .child(
-          div().min_w(0).truncate().text_size(9).text_color(t.dim).child(project ?? ""),
+          div().min_w(0).truncate().line_height(1.4).text_size(9).text_color(t.dim)
+            .child(project ?? ""),
         )
         .when(Boolean(link), (el) => el.child(
-          div().h(12).min_w(0).truncate().text_size(9.5).text_color(t.muted)
+          div().h(15).min_w(0).truncate().line_height(1.4).text_size(9.5).text_color(t.muted)
             .child(`${lastSibling ? "└─" : "├─"} ${nameOf(link)}`),
         ))
         .child(
           h_flex().gap(6).items_center()
             .child(statusGlyph(t, a.status, q))
             .when(Boolean(pic), (el) => el.child(pic))
-            .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium()
+            .child(div().flex_1().min_w(0).truncate().line_height(1.4).text_size(12.5).font_medium()
               .text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(name))
             .when(a.pinned, (el) => el.child(svg("mods/agent-bar/pin.svg").size(11).flex_none().text_color(t.dim))),
         )
         .child(
           h_flex().gap(4).items_center()
-            .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(where))
+            .child(div().flex_1().min_w(0).truncate().line_height(1.4).text_size(10.5).text_color(t.dim).child(where))
             .when(Boolean(machine), (el) => el.child(div().text_size(9.5).text_color(t.dim).child(machine)))
             .when(a.status === "blocked", (el) => el.child(
               div().px(4).h(14).rounded(3).bg(t.blocked + "26").text_size(9.5).font_semibold()
