@@ -25,6 +25,19 @@ function clean(s) {
     .trim();
 }
 
+// The repo a checkout belongs to: the segment after `.worktrees/` or
+// `Development/`, else the folder's own name. A worktree folder is named after
+// its branch, so this is what tells sessions which project they are in.
+function repoOf(path) {
+  const p = (path ?? "").replace(/\/+$/, "");
+  if (!p) return null;
+  const worktree = /\/\.?worktrees\/([^/]+)\//.exec(p);
+  if (worktree) return worktree[1];
+  const dev = /\/Development\/([^/]+)/.exec(p);
+  if (dev) return dev[1];
+  return p.split("/").pop() || null;
+}
+
 function slug(branch) {
   const normalized = (branch ?? "").normalize("NFC").toLowerCase();
   const name = normalized.replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-").replace(/^-+|-+$/g, "");
@@ -618,17 +631,21 @@ function sessionRows() {
         ? tab.name
         : (lead ? clean(lead.title) || lead.program?.name : null) || `Tab ${tab.index}`;
       const who = mine.map((a) => a.program?.name ?? "agent").join(", ");
+      const cwd = lead ? (paneCwd.get(lead.address) ?? null) : null;
+      const project = repoOf(cwd ?? s.folder);
+      const subtitle = [project, s.name !== project ? s.name : null, s.machine, who]
+        .filter(Boolean).join(" · ");
       out.push({
         kind: "session",
         key: `session:${tab.id}`,
         title,
-        subtitle: `${s.name}${s.machine ? ` · ${s.machine}` : ""}${who ? ` · ${who}` : ""}`,
+        subtitle,
         status: tab.status,
         space: s.id,
         tab: tab.id,
         pane: lead?.pane ?? null,
-        cwd: lead ? (paneCwd.get(lead.address) ?? null) : null,
-        search: `${s.name} ${tab.name} ${mine.map((a) => `${a.title} ${a.program?.name}`).join(" ")}`,
+        cwd,
+        search: `${project ?? ""} ${s.name} ${tab.name} ${mine.map((a) => `${a.title} ${a.program?.name}`).join(" ")}`,
       });
     }
   }
@@ -1299,6 +1316,9 @@ export default class NewTask extends View {
     if (shown) {
       if (!space) run("space.rename", { id: spaceId, name });
       run("tab.rename", { id: tabId, name });
+      // Adoption does not take focus, so switch to the terminal we just made.
+      run("space.select", { id: spaceId });
+      run("tab.select", { id: tabId });
     }
   }
 

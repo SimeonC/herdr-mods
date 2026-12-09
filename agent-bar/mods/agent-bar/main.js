@@ -316,7 +316,12 @@ export default class AgentBar extends View {
         if (i) await cx.sleep(100);
         shown = Boolean(spaces().find((s) => s.id === spaceId)?.tabs.some((t) => t.id === tabId));
       }
-      if (shown) run("tab.rename", { id: tabId, name });
+      if (shown) {
+        // Adoption does not take focus, so show the new session ourselves.
+        run("space.select", { id: spaceId });
+        run("tab.select", { id: tabId });
+        run("tab.rename", { id: tabId, name });
+      }
     });
   }
 
@@ -507,13 +512,17 @@ export default class AgentBar extends View {
       h_flex().flex_wrap().gap(PORT_GAP)
         .children(servers.map((s) => this.portCell(t, s)));
 
-    // One row per non-agent terminal: status, icon, folder, then its ports.
+    // One row per non-agent terminal: status, icon, project, then its ports.
     const terminalRow = (term) => {
       const pane = paneMap.get(term.address) ?? null;
       const servers = attached.get(term.address) ?? [];
       const info = tabInfo.get(term.labels?.["herdr.tab"] ?? term.tab);
       const path = paneCwd.get(pane) ?? info?.space?.folder ?? null;
       const folder = folderNameOf(path) ?? nameOf(term.address);
+      // A worktree folder is the branch, so name the repo too; the tooltip has
+      // the full path.
+      const project = repoOf(path);
+      const label = project && project !== folder ? `${project} · ${folder}` : folder;
       const pic = icon(term.program, 13, t.muted);
       const link = parentCard(term.address);
       const isFocused = Boolean(focus
@@ -546,7 +555,7 @@ export default class AgentBar extends View {
             .when(Boolean(pic), (el) => el.child(pic))
             .when(!pic, (el) => el.child(svg("mods/agent-bar/terminal.svg").size(13).flex_none().text_color(t.muted)))
             .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium()
-              .text_color(isFocused ? t.foreground : t.muted).child(folder)),
+              .text_color(isFocused ? t.foreground : t.muted).child(label)),
         )
         .when(servers.length > 0, (el) => el.child(portGrid(servers)));
     };
@@ -561,8 +570,11 @@ export default class AgentBar extends View {
       const name = nameOf(a.address);
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       const pic = icon(a.program, 15, t.foreground);
-      const where = a.space_name + (a.tab_name && !/^\d+$/.test(a.tab_name) ? ` · ${a.tab_name}` : "");
-      const group = repoOf(paneCwd.get(a.pane) ?? spaceFolder.get(a.space));
+      const tab = a.tab_name && !/^\d+$/.test(a.tab_name) ? a.tab_name : null;
+      const where = [a.space_name, tab].filter(Boolean).join(" · ");
+      // The project sits in tiny text above the title: a space is usually named
+      // after a branch, so it cannot say which checkout the agent works in.
+      const project = repoOf(paneCwd.get(a.pane) ?? spaceFolder.get(a.space));
       const link = parentOf.get(a.address) ?? null;
       const siblings = link ? (kids.get(link) ?? []) : [];
       const lastSibling = siblings[siblings.length - 1] === a.address;
@@ -571,26 +583,28 @@ export default class AgentBar extends View {
         .id(`ab-${a.address}`)
         .w(CARD_W)
         .flex_none()
-        .p(6)
-        .gap(3)
+        .px(6)
+        .pt(2)
+        .pb(3)
+        .gap(1)
         .rounded(9)
         .border(a.focused ? 2 : 1)
         .border_color(a.focused ? t.accent : t.border)
         .bg(a.focused ? `${t.accent}2e` : t.surface)
         .cursor_pointer()
         .hover((el) => el.bg(a.focused ? `${t.accent}3d` : t.hover))
-        .tooltip(`${name}\n${where}${machine ? ` · ${machine}` : ""}${link ? `\nunder ${nameOf(link)}` : ""}`)
+        .tooltip(`${name}${project ? `\n${project}` : ""}\n${where}${machine ? ` · ${machine}` : ""}${link ? `\nunder ${nameOf(link)}` : ""}`)
         .on_click(() => run("pane.focus", { pane: a.pane }))
         .on_mouse_down("right", () => openOverlay({
           mod: "menu", kind: "popup", width: 200,
           props: { tab: "pane", target: { pane: a.pane, terminal: a.address } },
         }))
+        .child(
+          div().min_w(0).truncate().text_size(9).text_color(t.dim).child(project ?? ""),
+        )
         .when(Boolean(link), (el) => el.child(
           div().h(12).min_w(0).truncate().text_size(9.5).text_color(t.muted)
             .child(`${lastSibling ? "└─" : "├─"} ${nameOf(link)}`),
-        ))
-        .when(!link && Boolean(group), (el) => el.child(
-          div().min_w(0).truncate().text_size(9.5).text_color(t.muted).child(group),
         ))
         .child(
           h_flex().gap(6).items_center()
@@ -795,6 +809,7 @@ export default class AgentBar extends View {
       .child(header)
       .child(
         h_flex()
+          .w_full()
           .flex_1()
           .min_h(0)
           .items_stretch()
