@@ -713,9 +713,14 @@ function rowHeight(r) {
   return 44;
 }
 
-// The worktree toggle is remembered across opens and restarts. shared() covers
-// this session; the small file covers the next one.
+// The worktree toggle is remembered per project across opens and restarts.
+// shared() covers this session; the small file covers the next one. The legacy
+// `worktree` key is the default for a project that was never toggled.
 const settingsPath = () => `${appHome()}/new-task-settings.json`;
+
+function projectKey(path) {
+  return String(path ?? "").replace(/\/+$/, "");
+}
 
 async function readSettings() {
   try {
@@ -796,7 +801,13 @@ export default class NewTask extends View {
     this.runStop = null;
     this.scroll = ScrollHandle.new();
     this.snapToGroup = false;
-    this.worktree = shared("new-task.worktree") ?? true;
+    const sharedDefault = shared("new-task.worktree");
+    this.worktreeDefault = typeof sharedDefault === "boolean" ? sharedDefault : true;
+    const sharedWorktrees = shared("new-task.worktreeByProject");
+    this.worktreeByProject = sharedWorktrees && typeof sharedWorktrees === "object" && !Array.isArray(sharedWorktrees)
+      ? { ...sharedWorktrees }
+      : {};
+    this.worktree = this.worktreeDefault;
     this.base = null;
     this.baseFromTicket = false;
     this.baseOpen = false;
@@ -963,11 +974,18 @@ export default class NewTask extends View {
     });
     cx.spawn(async (cx) => {
       const settings = await readSettings();
-      if (typeof settings.worktree === "boolean") {
-        this.worktree = settings.worktree;
-        setShared("new-task.worktree", this.worktree);
-        cx.notify();
+      // Session values (from shared) win over the disk copy.
+      const disk = settings.worktreeByProject;
+      if (disk && typeof disk === "object" && !Array.isArray(disk)) {
+        this.worktreeByProject = { ...disk, ...this.worktreeByProject };
+        setShared("new-task.worktreeByProject", this.worktreeByProject);
       }
+      if (typeof sharedDefault !== "boolean" && typeof settings.worktree === "boolean") {
+        this.worktreeDefault = settings.worktree;
+        setShared("new-task.worktree", this.worktreeDefault);
+      }
+      if (this.chosen?.kind === "project") this.worktree = this.worktreeFor(this.chosen.path);
+      cx.notify();
     });
     cx.spawn(async (cx) => {
       await this.loadTasks();
@@ -1588,6 +1606,7 @@ export default class NewTask extends View {
     this.composerFocus = true;
     this.baseOpen = false;
     this.base = row.kind === "project" ? (row.base ?? null) : null;
+    if (row.kind === "project") this.worktree = this.worktreeFor(row.path);
     this.ticketProjectOpen = false;
     this.ticketProject = row.kind === "project" ? row : null;
     this.ticketProjectManual = false;
@@ -1688,10 +1707,20 @@ export default class NewTask extends View {
     cx.notify();
   }
 
+  /// The remembered toggle value for a project, falling back to the default.
+  worktreeFor(path) {
+    const value = this.worktreeByProject[projectKey(path)];
+    return typeof value === "boolean" ? value : this.worktreeDefault;
+  }
+
   toggleWorktree(cx) {
     this.worktree = !this.worktree;
-    setShared("new-task.worktree", this.worktree);
-    this.saveWorktreeSetting();
+    if (this.chosen?.kind === "project") {
+      const key = projectKey(this.chosen.path);
+      this.worktreeByProject = { ...this.worktreeByProject, [key]: this.worktree };
+      setShared("new-task.worktreeByProject", this.worktreeByProject);
+      this.saveWorktreeSetting();
+    }
     if (!this.worktree) {
       this.baseOpen = false;
       this.baseInput.blur();
@@ -1701,8 +1730,11 @@ export default class NewTask extends View {
   }
 
   saveWorktreeSetting() {
-    const value = this.worktree;
-    readSettings().then((settings) => writeSettings({ ...settings, worktree: value }));
+    // Serialise writes so a quick second toggle cannot persist a stale map.
+    this.settingsWrite = (this.settingsWrite ?? Promise.resolve())
+      .catch(() => {})
+      .then(() => readSettings())
+      .then((settings) => writeSettings({ ...settings, worktreeByProject: this.worktreeByProject }));
   }
 
   /// Resolve the typed ticket and fill in the branch/project preview. A failed
@@ -2130,6 +2162,7 @@ export default class NewTask extends View {
           search: `${project.name} ${project.path}`,
         };
         this.action = "agent";
+        this.worktree = this.worktreeFor(project.path);
         this.taskInput.focus();
       }
     } catch (e) {
@@ -2666,8 +2699,8 @@ export default class NewTask extends View {
               this.worktree,
               (cx) => this.toggleWorktree(cx),
               this.worktree
-                ? "Create a worktree for the agent (remembered)"
-                : "Start the agent in the main checkout (remembered)",
+                ? "Create a worktree for the agent (remembered for this project)"
+                : "Start the agent in the main checkout (remembered for this project)",
               this.worktreeFocus,
               "⌥W",
             ) : div()),

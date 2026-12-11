@@ -34,12 +34,12 @@ An 880×720 dialog, top to bottom:
   Enter runs it or opens the form. A **Terminal** run opens a shell in the
   chosen checkout and its prompt is an optional command to run there. A task
   with `acceptsTask` shows an **Extra instructions (optional)** field instead.
-- **Worktree** is a remembered toggle, not a Tab stop: `alt-w` toggles it (a
-  plain `w` stays available to the prompt), and clicking it leaves the Run row's
-  selected stop where it was. When on, an agent or ticket run first creates a
-  worktree from the project's **From** base (the base row appears under the Run
-  row). It applies to agent and + Ticket runs; task chips and Terminal stay in
-  the main checkout.
+- **Worktree** is a remembered per-project toggle, not a Tab stop: `alt-w`
+  toggles it (a plain `w` stays available to the prompt), and clicking it leaves
+  the Run row's selected stop where it was. When on, an agent or ticket run
+  first creates a worktree from the project's **From** base (the base row
+  appears under the Run row). It applies to agent and + Ticket runs; task chips
+  and Terminal stay in the main checkout.
 - **+ Ticket** replaces the prompt row with a free-form ticket field
   (`DF` or `DF-123`), a **Project** row and a preview of the resolved ticket,
   its status and the branch. The ticket form's project picker takes over the
@@ -54,8 +54,10 @@ An 880×720 dialog, top to bottom:
   context (a focused text input swallows Tab before the view sees it). Esc
   closes the project or base picker, then the composer (including an open
   + Task or + Ticket form), the manual row, and finally the dialog.
-- The Worktree toggle is stored in `new-task-settings.json` (and
-  `shared("new-task.worktree")`), so it survives the next open and restart.
+- The Worktree toggle is stored per project in `new-task-settings.json`'s
+  `worktreeByProject` map (and `shared("new-task.worktreeByProject")`), so each
+  project keeps its own value across the next open and restart. A project with
+  no stored value uses the legacy global `worktree` key, else `true`.
 - Choosing a PR or worktree with no checkout fetches `pull/<n>/head` and creates
   `~/Development/.worktrees/<repo>/<branch>` (from `settings.json`'s
   `worktrees.directory`). A project worktree is named from the task text, or
