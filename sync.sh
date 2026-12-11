@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copies the live Herdr config (~/.config/herdr-app) into this repo's item
-# folders, per items.conf. Never writes to the config. keys.json and the skills
-# are hand-written in the repo and are not synced.
+# folders, per items.conf. Never writes to the config. keys.json, bin scripts and the
+# skills are hand-written in the repo and are not synced.
 set -euo pipefail
 HOME_DIR="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 REPO="$(cd "$(dirname "$0")" && pwd)"
@@ -21,6 +21,7 @@ owner_of() {
 synced_mods=()
 while read -r item kind rest; do
   [[ -z "${item:-}" || "$item" == \#* ]] && continue
+  [[ "$kind" == bin ]] && continue   # bin scripts are written in the repo
   for word in $rest; do
     case "$word" in
       keys) ;;

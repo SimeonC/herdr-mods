@@ -1,0 +1,612 @@
+#!/usr/bin/env node
+// hsys: systems of hidden Herdr terminals that start and stop together.
+//
+// A system is a set of hc terminals labelled herdr.system=<name>. It is either
+// stored as a chain of steps in $HERDR_APP_HOME/systems.json, or built live by
+// an agent with `hsys run`. Chains run in a hidden runner terminal, so they
+// keep going when the Herdr window or a mod reloads. Progress goes to
+// $HERDR_APP_HOME/systems-state.json, which the agent bar reads.
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { execFile } = require("node:child_process");
+
+const HOME = os.homedir();
+const APP_HOME = process.env.HERDR_APP_HOME || path.join(HOME, ".config", "herdr-app");
+const CONFIG = path.join(APP_HOME, "systems.json");
+const STATE = path.join(APP_HOME, "systems-state.json");
+const LOCK = STATE + ".lock";
+const SELF = fs.realpathSync(__filename);
+
+const L = {
+  system: "herdr.system",
+  step: "herdr.system.step",
+  cmd: "herdr.system.cmd",
+  cwd: "herdr.system.cwd",
+  role: "herdr.system.role",
+  agent: "herdr.system.agent",
+};
+
+const USAGE = `hsys - systems of hidden Herdr terminals
+
+  hsys ls [--json]                  systems, their state and terminals
+  hsys start <name>                 run a stored chain (systems.json) in a hidden runner
+  hsys stop <name>                  stop every terminal of a system, newest first
+  hsys toggle <name>                start it if stopped, else stop it
+  hsys run <system> [--step id] [--cwd dir] [--agent] -- <cmd...>
+                                    start one hidden terminal in a system (agents: mode 2)
+  hsys save <name> [--force]        write a live system's terminals to systems.json as a chain
+
+Config: ${CONFIG}`;
+
+// ---------------------------------------------------------------- helpers
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const die = (msg, code = 1) => { process.stderr.write(`hsys: ${msg}\n`); process.exit(code); };
+const expand = (p) => (p ? p.replace(/^~(?=$|\/)/, HOME) : p);
+const compact = (p) => (p && (p === HOME || p.startsWith(HOME + "/")) ? "~" + p.slice(HOME.length) : p);
+
+function run(cmd, args, { timeout = 30000 } = {}) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout, maxBuffer: 16 << 20 }, (error, stdout, stderr) => {
+      const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
+      resolve({ code, stdout: stdout ?? "", stderr: stderr ?? (error ? String(error.message) : "") });
+    });
+  });
+}
+
+// --json goes right after the subcommand, never after a `--`.
+const withJson = (args) => [args[0], "--json", ...args.slice(1)];
+
+async function hc(args, opts) {
+  const r = await run("hc", withJson(args), opts);
+  let json = null;
+  try { json = JSON.parse(r.stdout); } catch {}
+  return { ...r, json };
+}
+
+function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) {
+    if (e.code === "ENOENT") return fallback;
+    if (e instanceof SyntaxError) die(`${file} is not valid JSON: ${e.message}`);
+    throw e;
+  }
+}
+
+function writeJsonAtomic(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
+  fs.renameSync(tmp, file);
+}
+
+// The state file is shared by every runner: take a short lock for each change.
+function withLock(fn) {
+  fs.mkdirSync(APP_HOME, { recursive: true });
+  for (let i = 0; ; i++) {
+    try { fs.mkdirSync(LOCK); break; } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      try {
+        if (Date.now() - fs.statSync(LOCK).mtimeMs > 5000) { fs.rmdirSync(LOCK); continue; }
+      } catch {}
+      if (i > 200) throw new Error(`state lock busy: ${LOCK}`);
+      sleepSync(25);
+    }
+  }
+  try { return fn(); } finally { try { fs.rmdirSync(LOCK); } catch {} }
+}
+
+function readState() {
+  try { return JSON.parse(fs.readFileSync(STATE, "utf8")) || {}; } catch { return {}; }
+}
+
+function updateState(name, patch) {
+  withLock(() => {
+    const all = readState();
+    if (patch === null) delete all[name];
+    else all[name] = { ...(all[name] ?? {}), ...patch, updated_ms: Date.now() };
+    writeJsonAtomic(STATE, all);
+  });
+}
+
+function loadConfig() {
+  const data = readJson(CONFIG, {});
+  if (!data || typeof data !== "object" || Array.isArray(data)) die(`${CONFIG} must be an object keyed by system name`);
+  return data;
+}
+
+// Steps with defaults filled in. A step without "after" waits for the step
+// before it; "after" names one step id or a list ([] starts at once).
+function stepsOf(name, system) {
+  const steps = Array.isArray(system?.steps) ? system.steps : null;
+  if (!steps?.length) die(`system "${name}" has no steps`);
+  const ids = new Set();
+  return steps.map((s, i) => {
+    if (!s?.cmd) die(`${name} step ${i + 1} has no cmd`);
+    const id = String(s.id ?? `step${i + 1}`);
+    if (ids.has(id)) die(`${name} has two steps with id "${id}"`);
+    ids.add(id);
+    const after = s.after === undefined ? (i > 0 ? [String(steps[i - 1].id ?? `step${i}`)] : [])
+      : [].concat(s.after ?? []).map(String);
+    return { ...s, id, after, cwd: expand(s.cwd || system.cwd || HOME), agent: Boolean(s.agent) };
+  }).map((s, _i, all) => {
+    for (const dep of s.after) if (!all.some((o) => o.id === dep)) die(`${name} step "${s.id}" is after unknown step "${dep}"`);
+    return s;
+  });
+}
+
+// ---------------------------------------------------------------- terminals
+
+// Every terminal carrying a herdr.system label, with its labels and start time.
+async function systemTerminals({ name = null, all = false } = {}) {
+  const args = ["ls"];
+  if (all) args.push("--all");
+  if (name) args.push("--label", `${L.system}=${name}`);
+  const list = await hc(args);
+  const addrs = (list.json?.terminals ?? []).map((t) => t.address);
+  const got = await Promise.all(addrs.map((a) => hc(["get", a])));
+  return got
+    .map((g) => g.json)
+    .filter((t) => t && t.labels?.[L.system] && (!name || t.labels[L.system] === name))
+    .sort((a, b) => (a.created_ms ?? 0) - (b.created_ms ?? 0));
+}
+
+const isRunner = (t) => t.labels?.[L.role] === "runner";
+
+// Listening ports per terminal: a server is often a grandchild of the
+// terminal's own pid, so walk up the process tree.
+async function listeningPorts(terms) {
+  const out = new Map();
+  if (!terms.length) return out;
+  const [lsof, ps] = await Promise.all([
+    run("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pn"], { timeout: 8000 }),
+    run("ps", ["-axo", "pid=,ppid="]),
+  ]);
+  const ppid = new Map();
+  for (const line of ps.stdout.split("\n")) {
+    const [a, b] = line.trim().split(/\s+/).map(Number);
+    if (Number.isFinite(a)) ppid.set(a, b);
+  }
+  const byPid = new Map(terms.filter((t) => t.pid).map((t) => [t.pid, t.address]));
+  let pid = null;
+  for (const line of lsof.stdout.split("\n")) {
+    if (line[0] === "p") pid = Number(line.slice(1));
+    else if (line[0] === "n" && pid) {
+      const m = /:(\d+)$/.exec(line);
+      if (!m) continue;
+      for (let p = pid, hops = 0; p > 1 && hops < 16; p = ppid.get(p), hops++) {
+        const addr = byPid.get(p);
+        if (addr) {
+          const set = out.get(addr) ?? new Set();
+          set.add(Number(m[1]));
+          out.set(addr, set);
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// The Herdr space an agent step's tab goes in: the caller's, else the active
+// one in the window, else a new space.
+async function agentSpace() {
+  const me = process.env.HC_TERMINAL_ID;
+  if (me) {
+    const g = await hc(["get", me]);
+    const space = g.json?.labels?.["herdr.space"];
+    if (space) return space;
+  }
+  const ls = await run("herdr-app", ["ls"], { timeout: 5000 });
+  try {
+    const active = JSON.parse(ls.stdout).spaces.find((s) => s.active);
+    if (active?.id) return active.id;
+  } catch {}
+  return randomId("sp");
+}
+
+const randomId = (prefix) => prefix + Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+
+// Starts one labelled terminal. Plain commands run in a login, interactive
+// fish so mise and PATH load (the same as the agent bar's agentCommand);
+// agents exec into the program so Herdr sees the agent itself.
+async function startTerminal(system, { id, cmd, cwd, agent, parent }) {
+  const args = ["run", "--bg", "--outlive-parent"];
+  if (parent) args.push("--parent", parent);
+  else args.push("--no-parent");
+  args.push("--cwd", cwd,
+    "--label", `${L.system}=${system}`,
+    "--label", `${L.step}=${id}`,
+    "--label", `${L.cmd}=${cmd}`,
+    "--label", `${L.cwd}=${compact(cwd)}`);
+  let tab = null;
+  if (agent) {
+    tab = randomId("tb");
+    args.push("--label", `${L.agent}=1`,
+      "--label", `herdr.space=${await agentSpace()}`,
+      "--label", `herdr.tab=${tab}`);
+  }
+  args.push("--", "fish", "-lic", agent ? `exec ${cmd}` : cmd);
+  const r = await hc(args);
+  if (r.code !== 0 || !r.json?.address) throw new Error((r.stderr || r.stdout).trim() || "hc run failed");
+  if (tab) {
+    // Adoption is asynchronous; name the tab once Herdr has it.
+    void (async () => {
+      for (let i = 0; i < 20; i++) {
+        await sleep(150);
+        const ok = await run("herdr-app", ["do", "tab.rename", JSON.stringify({ id: tab, name: `${system} · ${id}` })], { timeout: 5000 });
+        if (ok.code === 0 && !/error|unknown/i.test(ok.stdout + ok.stderr)) break;
+      }
+    })();
+  }
+  return r.json.address;
+}
+
+// Stop one terminal: the stop key first, the hangup if that did not end it,
+// then remove it.
+async function stopTerminal(t) {
+  if (t.state === "live") {
+    if (!isRunner(t) && !t.labels?.[L.agent]) await hc(["interrupt", t.address, "--timeout", "10"], { timeout: 20000 });
+    let g = await hc(["get", t.address]);
+    if (g.json?.state === "live") {
+      await hc(["kill", t.address]);
+      for (let i = 0; i < 40; i++) {
+        g = await hc(["get", t.address]);
+        if (g.json?.state !== "live") break;
+        await sleep(250);
+      }
+    }
+  }
+  await hc(["rm", t.address]);
+}
+
+// ---------------------------------------------------------------- status
+
+async function systems() {
+  const config = loadConfig();
+  const state = readState();
+  const terms = await systemTerminals();
+  const ports = await listeningPorts(terms.filter((t) => t.state === "live"));
+  const names = new Set([...Object.keys(config), ...terms.map((t) => t.labels[L.system])]);
+  const out = [];
+  for (const name of [...names].sort()) {
+    const mine = terms.filter((t) => t.labels[L.system] === name);
+    const live = mine.filter((t) => t.state === "live");
+    const runner = live.find(isRunner) ?? null;
+    const st = state[name] ?? {};
+    const defined = Boolean(config[name]);
+    let status = "stopped";
+    if (st.state === "starting" && runner) status = "starting";
+    else if (st.state === "failed") status = "failed";
+    else if (live.some((t) => !isRunner(t))) status = "running";
+    out.push({
+      name,
+      defined,
+      state: status,
+      steps: defined ? (config[name].steps?.length ?? 0) : null,
+      ready: st.ready ?? null,
+      total: st.total ?? null,
+      waiting: status === "starting" ? (st.waiting ?? []) : [],
+      failed: status === "failed" ? (st.failed ?? null) : null,
+      runner: runner?.address ?? null,
+      terminals: live.filter((t) => !isRunner(t)).map((t) => ({
+        address: t.address,
+        step: t.labels[L.step] ?? null,
+        cmd: t.labels[L.cmd] ?? null,
+        cwd: t.labels[L.cwd] ?? compact(t.cwd),
+        agent: Boolean(t.labels[L.agent]),
+        ports: [...(ports.get(t.address) ?? [])].sort((a, b) => a - b),
+      })),
+    });
+  }
+  return out;
+}
+
+function stateLine(s) {
+  if (s.state === "starting") {
+    const wait = s.waiting.length ? ` · waiting ${s.waiting.join(", ")}` : "";
+    return `starting ${s.ready ?? 0}/${s.total ?? "?"}${wait}`;
+  }
+  if (s.state === "failed") return `failed: ${s.failed ?? "?"}`;
+  return s.state;
+}
+
+async function cmdLs(argv) {
+  const list = await systems();
+  if (argv.includes("--json")) {
+    process.stdout.write(JSON.stringify({ systems: list }, null, 2) + "\n");
+    return;
+  }
+  if (!list.length) {
+    console.log(`No systems. Add one to ${CONFIG}, or start one with hsys run <system> -- <cmd>.`);
+    return;
+  }
+  for (const s of list) {
+    console.log(`${s.name}${s.defined ? "" : " (ad hoc)"}  ${stateLine(s)}${s.runner ? `  runner ${s.runner}` : ""}`);
+    for (const t of s.terminals) {
+      const ports = t.ports.length ? `  :${t.ports.join(" :")}` : "";
+      console.log(`  ${t.address}  ${t.step ?? "?"}${t.agent ? " (agent)" : ""}  ${t.cmd ?? ""}${ports}`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- start / chain
+
+async function cmdStart(name) {
+  if (!name) die("usage: hsys start <name>");
+  const config = loadConfig();
+  if (!config[name]) die(`no stored system "${name}" in ${CONFIG}`);
+  const steps = stepsOf(name, config[name]);
+  const current = (await systems()).find((s) => s.name === name);
+  if (current && (current.state === "starting" || current.state === "running")) {
+    console.log(`${name} is already ${stateLine(current)}`);
+    return;
+  }
+  // Clear what a failed or partial run left: the old runner and any finished steps.
+  for (const t of await systemTerminals({ name, all: true })) await stopTerminal(t);
+  updateState(name, null);
+  updateState(name, { state: "starting", ready: 0, total: steps.length, waiting: [], started_ms: Date.now() });
+  const r = await hc([
+    "run", "--bg", "--no-parent", "--rm", "--cwd", APP_HOME,
+    "--label", `${L.system}=${name}`,
+    "--label", `${L.role}=runner`,
+    "--", "env", `HERDR_APP_HOME=${APP_HOME}`, process.execPath, SELF, "_chain", name,
+  ]);
+  if (r.code !== 0 || !r.json?.address) {
+    updateState(name, { state: "failed", failed: `runner: ${(r.stderr || r.stdout).trim()}` });
+    die(`could not start the runner: ${(r.stderr || r.stdout).trim()}`);
+  }
+  updateState(name, { runner: r.json.address });
+  console.log(`${name}: starting ${steps.length} step${steps.length === 1 ? "" : "s"} in runner ${r.json.address}`);
+}
+
+function describeReady(ready) {
+  if (!ready) return null;
+  if (ready.port) return `:${ready.port}`;
+  if (ready.url) return ready.url;
+  if (ready.output) return `"${ready.output}"`;
+  if (ready.exit) return "exit";
+  return null;
+}
+
+// Wait until a step is ready, or throw why it is not.
+async function waitReady(step, address) {
+  const ready = step.ready ?? null;
+  if (!ready || !describeReady(ready)) return;
+  const timeout = Number(ready.timeout ?? (ready.exit ? 600 : 120)) * 1000;
+  const deadline = Date.now() + timeout;
+  const finished = async () => {
+    const g = await hc(["get", address]);
+    return g.json && g.json.state !== "live" ? g.json : null;
+  };
+  const left = () => Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+
+  if (ready.exit) {
+    while (Date.now() < deadline) {
+      const w = await hc(["wait", address, "--timeout", String(Math.min(30, left()))], { timeout: 60000 });
+      if (w.json?.ended) {
+        const code = w.json.exit_code;
+        if (code === 0) return;
+        throw new Error(`exited ${code ?? `by signal ${w.json.signal}`}`);
+      }
+      const done = await finished();
+      if (done) {
+        if (done.exit_code === 0) return;
+        throw new Error(`exited ${done.exit_code ?? done.reason}`);
+      }
+    }
+    throw new Error(`did not exit within ${timeout / 1000}s`);
+  }
+
+  if (ready.output) {
+    const text = String(ready.output);
+    while (Date.now() < deadline) {
+      // `wait --output` only sees output after it starts, so check the screen too.
+      const screen = await run("hc", ["read", address], { timeout: 10000 });
+      if (screen.stdout.includes(text)) return;
+      const w = await hc(["wait", address, "--output", text, "--timeout", String(Math.min(5, left()))], { timeout: 30000 });
+      if (w.json?.reason === "output") return;
+      if (w.json?.ended) throw new Error(`exited ${w.json.exit_code ?? ""} before printing "${text}"`.replace("  ", " "));
+    }
+    throw new Error(`no "${text}" within ${timeout / 1000}s`);
+  }
+
+  while (Date.now() < deadline) {
+    if (ready.port) {
+      const r = await run("lsof", ["-nP", `-iTCP:${ready.port}`, "-sTCP:LISTEN", "-t"], { timeout: 5000 });
+      if (r.stdout.trim()) return;
+    } else if (ready.url) {
+      const r = await run("curl", ["-s", "-o", "/dev/null", "-m", "2", String(ready.url)], { timeout: 5000 });
+      if (r.code === 0) return;
+    }
+    const done = await finished();
+    if (done) throw new Error(`exited ${done.exit_code ?? done.reason} before ${describeReady(ready)} was ready`);
+    await sleep(1000);
+  }
+  throw new Error(`${describeReady(ready)} not ready within ${timeout / 1000}s`);
+}
+
+async function cmdChain(name) {
+  const config = loadConfig();
+  if (!config[name]) die(`no stored system "${name}"`);
+  const steps = stepsOf(name, config[name]);
+  const log = (msg) => console.log(`${new Date().toTimeString().slice(0, 8)}  ${msg}`);
+  const waiting = new Map();
+  let readyCount = 0;
+  let failed = null;
+  const progress = () => updateState(name, {
+    state: "starting", ready: readyCount, total: steps.length,
+    waiting: [...waiting.values()], runner: process.env.HC_TERMINAL_ID ?? null,
+  });
+
+  log(`${name}: ${steps.length} steps`);
+  progress();
+  const done = new Map();
+  const startStep = (step) => {
+    if (done.has(step.id)) return done.get(step.id);
+    const p = (async () => {
+      await Promise.all(step.after.map((dep) => startStep(steps.find((s) => s.id === dep))));
+      if (failed) throw new Error("skipped");
+      log(`start ${step.id}: ${step.cmd}  (${compact(step.cwd)})`);
+      let address;
+      try {
+        address = await startTerminal(name, step);
+      } catch (e) {
+        throw new Error(`${step.id}: ${e.message}`);
+      }
+      const what = describeReady(step.ready);
+      if (what) {
+        waiting.set(step.id, `${step.id} ${what}`);
+        progress();
+        log(`  ${step.id} is ${address}; waiting for ${what}`);
+      }
+      try {
+        await waitReady(step, address);
+      } catch (e) {
+        throw new Error(`${step.id}: ${e.message}`);
+      } finally {
+        waiting.delete(step.id);
+      }
+      readyCount++;
+      progress();
+      log(`ready ${step.id} (${readyCount}/${steps.length})`);
+    })();
+    p.catch((e) => {
+      if (!failed && e.message !== "skipped") failed = e.message;
+    });
+    done.set(step.id, p);
+    return p;
+  };
+  await Promise.allSettled(steps.map(startStep));
+
+  if (failed) {
+    updateState(name, { state: "failed", failed, waiting: [] });
+    log(`FAILED ${failed}`);
+    log("The steps that started are still running. Stop the system to clear them.");
+    // Stay alive so this output can be read; Stop ends the runner.
+    setInterval(() => {}, 1 << 30);
+    return;
+  }
+  updateState(name, { state: "running", ready: readyCount, waiting: [], runner: null, running_ms: Date.now() });
+  log(`${name} is running`);
+}
+
+// ---------------------------------------------------------------- stop / toggle
+
+async function cmdStop(name) {
+  if (!name) die("usage: hsys stop <name>");
+  const terms = await systemTerminals({ name, all: true });
+  if (!terms.length) {
+    updateState(name, null);
+    console.log(`${name} is not running`);
+    return;
+  }
+  updateState(name, { state: "stopping" });
+  // The runner first, so it starts nothing more; then the steps, newest first.
+  const ordered = [...terms.filter(isRunner), ...terms.filter((t) => !isRunner(t)).reverse()];
+  for (const t of ordered) {
+    const what = isRunner(t) ? "runner" : t.labels[L.step] ?? t.address;
+    await stopTerminal(t);
+    if (t.state === "live") console.log(`stopped ${what} (${t.address})`);
+  }
+  updateState(name, null);
+  console.log(`${name} stopped`);
+}
+
+async function cmdToggle(name) {
+  if (!name) die("usage: hsys toggle <name>");
+  const s = (await systems()).find((x) => x.name === name);
+  if (s && s.state !== "stopped") return cmdStop(name);
+  return cmdStart(name);
+}
+
+// ---------------------------------------------------------------- run / save
+
+const shellQuote = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "\\'")}'`);
+
+async function cmdRun(argv) {
+  const sep = argv.indexOf("--");
+  if (sep < 1 || sep === argv.length - 1) die("usage: hsys run <system> [--step id] [--cwd dir] [--agent] -- <cmd...>");
+  const opts = argv.slice(0, sep);
+  const rest = argv.slice(sep + 1);
+  const system = opts.shift();
+  let step = null, cwd = process.cwd(), agent = false, json = false;
+  while (opts.length) {
+    const o = opts.shift();
+    if (o === "--step") step = opts.shift();
+    else if (o === "--cwd") cwd = path.resolve(expand(opts.shift() ?? "."));
+    else if (o === "--agent") agent = true;
+    else if (o === "--json") json = true;
+    else die(`unknown option ${o}`);
+  }
+  if (!/^[\w.-]+$/.test(system)) die("a system name is letters, digits, '.', '_' or '-'");
+  const cmd = rest.length === 1 ? rest[0] : rest.map(shellQuote).join(" ");
+  const taken = new Set((await systemTerminals({ name: system })).map((t) => t.labels[L.step]));
+  if (!step) {
+    const base = (rest[0].split(/\s+/)[0].split("/").pop() || "step").replace(/[^\w.-]/g, "");
+    step = base;
+    for (let i = 2; taken.has(step); i++) step = `${base}-${i}`;
+  } else if (taken.has(step)) {
+    die(`${system} already has a live step "${step}"`);
+  }
+  // The caller is the parent, so the card links to it, but the terminal
+  // outlives the caller's program.
+  const address = await startTerminal(system, { id: step, cmd, cwd, agent, parent: process.env.HC_TERMINAL_ID || null })
+    .catch((e) => die(e.message));
+  if (json) console.log(JSON.stringify({ system, step, address }));
+  else console.log(`${address}  ${system}/${step}: ${cmd}`);
+}
+
+async function cmdSave(argv) {
+  const name = argv.find((a) => !a.startsWith("--"));
+  const force = argv.includes("--force");
+  if (!name) die("usage: hsys save <name> [--force]");
+  const config = loadConfig();
+  if (config[name] && !force) die(`"${name}" is already stored in ${CONFIG}; pass --force to replace it`);
+  const terms = (await systemTerminals({ name, all: true })).filter((t) => !isRunner(t));
+  // A one-shot that finished cleanly is a step too; a failed one is not saved.
+  const keep = terms.filter((t) => t.state === "live" || t.exit_code === 0);
+  if (!keep.length) die(`"${name}" has no terminals to save`);
+  const ports = await listeningPorts(keep.filter((t) => t.state === "live"));
+  const steps = keep.map((t) => {
+    const step = {
+      id: t.labels[L.step] ?? t.address,
+      cwd: t.labels[L.cwd] ?? compact(t.cwd),
+      cmd: t.labels[L.cmd] ?? (t.argv ?? []).join(" "),
+    };
+    if (t.labels[L.agent]) step.agent = true;
+    const p = [...(ports.get(t.address) ?? [])].sort((a, b) => a - b);
+    if (p.length) step.ready = { port: p[0], timeout: 120 };
+    else if (t.state !== "live") step.ready = { exit: true };
+    return step;
+  });
+  config[name] = { steps };
+  writeJsonAtomic(CONFIG, config);
+  console.log(`wrote ${name} to ${CONFIG}:`);
+  console.log(JSON.stringify({ [name]: config[name] }, null, 2));
+}
+
+// ---------------------------------------------------------------- main
+
+async function main() {
+  const [command, ...argv] = process.argv.slice(2);
+  switch (command) {
+    case "ls": return cmdLs(argv);
+    case "start": return cmdStart(argv[0]);
+    case "stop": return cmdStop(argv[0]);
+    case "toggle": return cmdToggle(argv[0]);
+    case "run": return cmdRun(argv);
+    case "save": return cmdSave(argv);
+    case "_chain": return cmdChain(argv[0]);
+    case undefined: case "-h": case "--help": case "help":
+      console.log(USAGE);
+      return;
+    default:
+      die(`unknown command "${command}"\n\n${USAGE}`);
+  }
+}
+
+main().catch((e) => die(e?.stack ?? String(e)));

@@ -6,7 +6,7 @@ import { v_flex, h_flex, ScrollHandle, HoverCard } from "gpui-base";
 import {
   agents, terminals, panes, spaces, run, theme, openOverlay, setAgentOrder,
   keys, window as win, exec, notify, checking, layout, shared, focused,
-  knownAgents, nextCommand, appHome, readTextFile, writeTextFile, hc, home,
+  knownAgents, nextCommand, appHome, readTextFile, writeTextFile, hc, home, setShared,
 } from "herdr";
 
 const randomId = (prefix) =>
@@ -334,10 +334,52 @@ function shortcut(action) {
   }).join(" ");
 }
 
+// Systems (the `hsys` CLI in the `systems` item): stored chains from
+// systems.json, plus any live label group, each with a derived state.
+const SYS = "herdr.system";
+const isRunner = (x) => x.labels?.["herdr.system.role"] === "runner";
+
+function parseJson(raw) {
+  try {
+    const data = JSON.parse(raw ?? "");
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch {
+    return {};
+  }
+}
+
+function systemsOf(config, state, groups) {
+  const names = [...new Set([...Object.keys(config), ...groups.keys()])].sort();
+  return names.map((name) => {
+    const live = groups.get(name) ?? [];
+    const runner = live.find(isRunner) ?? null;
+    const members = live.filter((x) => !isRunner(x));
+    const st = state[name] ?? {};
+    let status = "stopped";
+    if (st.state === "stopping" && live.length) status = "stopping";
+    else if (st.state === "starting" && runner) status = "starting";
+    else if (st.state === "failed") status = "failed";
+    else if (members.length) status = "running";
+    return {
+      name, status, runner, members,
+      defined: Boolean(config[name]),
+      steps: Array.isArray(config[name]?.steps) ? config[name].steps.length : null,
+      ready: st.ready ?? 0,
+      total: st.total ?? null,
+      waiting: Array.isArray(st.waiting) ? st.waiting : [],
+      failed: st.failed ?? null,
+    };
+  });
+}
+
 export default class AgentBar extends View {
   init(_props, cx) {
     this.servers = new Map();
     this.queue = emptyQueue();   // terminal address -> { state, position, cores }, plus totals
+    this.sysConfig = {};         // systems.json
+    this.sysState = {};          // systems-state.json, written by hsys
+    this.sysBusy = new Map();    // system name -> "starting" | "stopping" | "saving" while hsys runs
+    this.sysScroll = ScrollHandle.new();
     this.scanning = false;
     this.scroll = ScrollHandle.new();     // the card area's width, for the grid
     this.termScroll = ScrollHandle.new(); // the terminal column scrolls alone
@@ -358,6 +400,9 @@ export default class AgentBar extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "newClaude") this.newClaude(cx);
+        if (command === "toggleColumn") {
+          setShared("agent-bar.column", shared("agent-bar.column") === "systems" ? "terminals" : "systems");
+        }
         cx.notify();
       }
     });
@@ -421,6 +466,13 @@ export default class AgentBar extends View {
       } catch {
         this.queue = emptyQueue();   // no queue state yet: no badges
       }
+      try {
+        this.sysConfig = parseJson(await readTextFile(`${appHome()}/systems.json`));
+        this.sysState = parseJson(await readTextFile(`${appHome()}/systems-state.json`));
+      } catch {
+        this.sysConfig = {};
+        this.sysState = {};
+      }
       this.scanning = false;
       cx.notify();
     });
@@ -434,6 +486,35 @@ export default class AgentBar extends View {
   openLink(url) {
     exec("open", [url], { timeout: 5000 })
       .catch(() => notify({ title: "Could not open link", body: url, level: "error" }));
+  }
+
+  // Run hsys from this app's home (the dev window uses its own systems.json),
+  // then rescan so the column shows the result.
+  hsys(cx, name, busy, args) {
+    if (this.sysBusy.has(name)) return;
+    this.sysBusy.set(name, busy);
+    cx.notify();
+    const home = appHome();
+    cx.spawn(async (cx) => {
+      let r;
+      try {
+        r = await exec("env", [`HERDR_APP_HOME=${home}`, `${home}/bin/hsys`, ...args], { timeout: 300000 });
+      } catch (error) {
+        r = { code: 1, stdout: "", stderr: String(error?.message ?? error) };
+      }
+      this.sysBusy.delete(name);
+      if (r.code !== 0) {
+        notify({
+          title: `System ${name}`,
+          body: (r.stderr || r.stdout || "").trim() || `hsys ${args[0]} failed`,
+          level: "error",
+        });
+      } else if (args[0] === "save") {
+        notify({ title: `Saved ${name}`, body: `Stored in ${home}/systems.json. Edit it to adjust the ready checks.` });
+      }
+      this.scan(cx);
+      cx.notify();
+    });
   }
 
   // Record this terminal's tab for the preview, then let its controller open or
@@ -529,8 +610,14 @@ export default class AgentBar extends View {
       }
       return false;
     };
+    // System terminals show only under the Systems tab, grouped by system.
+    const sysGroups = new Map();
     for (const x of terms) {
-      if (x.state !== "live" || agentAddrs.has(x.address)) continue;
+      if (x.state === "live" && x.labels?.[SYS]) push(sysGroups, x.labels[SYS], x);
+    }
+    for (const list of sysGroups.values()) list.sort((a, b) => (a.created_ms ?? 0) - (b.created_ms ?? 0));
+    for (const x of terms) {
+      if (x.state !== "live" || agentAddrs.has(x.address) || x.labels?.[SYS]) continue;
       const popped = paneMap.has(x.address) || Boolean(x.labels?.["herdr.space"]);
       if (popped || !liveAncestor(x.address)) {
         cardAddrs.add(x.address);
@@ -600,17 +687,17 @@ export default class AgentBar extends View {
         .children(servers.map((s) => this.portCell(t, s)));
 
     // One row per non-agent terminal: status, icon, project, then its ports.
-    const terminalRow = (term) => {
+    const terminalRow = (term, override = null) => {
       const pane = paneMap.get(term.address) ?? null;
       const servers = attached.get(term.address) ?? [];
       const q = queue.get(term.address) ?? null;
       const info = tabInfo.get(term.labels?.["herdr.tab"] ?? term.tab);
-      const path = paneCwd.get(pane) ?? info?.space?.folder ?? null;
+      const path = paneCwd.get(pane) ?? info?.space?.folder ?? term.labels?.["herdr.system.cwd"] ?? null;
       const folder = folderNameOf(path) ?? nameOf(term.address);
       // A worktree folder is the branch, so name the repo too; the tooltip has
       // the full path.
       const project = repoOf(path);
-      const label = project && project !== folder ? `${project} · ${folder}` : folder;
+      const label = override ?? (project && project !== folder ? `${project} · ${folder}` : folder);
       const pic = icon(term.program, 13, t.muted);
       const link = parentCard(term.address);
       const isFocused = Boolean(focus
@@ -626,7 +713,7 @@ export default class AgentBar extends View {
         .bg(isFocused ? `${t.accent}2e` : t.surface)
         .cursor_pointer()
         .hover((el) => el.bg(isFocused ? `${t.accent}3d` : t.hover))
-        .tooltip(`${path ?? folder}${link ? `\nunder ${nameOf(link)}` : ""}${term.status ? `\n${term.status}` : ""}${queueTooltip(q)}`)
+        .tooltip(`${term.labels?.["herdr.system.cmd"] ? `${term.labels["herdr.system.cmd"]}\n` : ""}${path ?? folder}${link ? `\nunder ${nameOf(link)}` : ""}${term.status ? `\n${term.status}` : ""}${queueTooltip(q)}`)
         .on_click(() => pane
           ? run("pane.focus", { pane })
           : run("terminal.peek", { terminal: term.address }))
@@ -959,6 +1046,125 @@ export default class AgentBar extends View {
     const placed = placeGrid(items, cols);
     const gridH = placed.reduce((h, p) => Math.max(h, p.row * (UNIT + GAP) + spanH(p.span)), 0);
 
+    // The right column's tabs: Systems (running/total) and Terminals.
+    const systemList = systemsOf(this.sysConfig ?? {}, this.sysState ?? {}, sysGroups);
+    const sysRunning = systemList.filter((s) => s.status !== "stopped").length;
+    const column = shared("agent-bar.column") === "systems" ? "systems" : "terminals";
+    const columnTab = (key, label, count) => {
+      const on = column === key;
+      return own(h_flex())
+        .id(`ab-col-${key}`)
+        .flex_1()
+        .h(22)
+        .gap(5)
+        .rounded(5)
+        .items_center()
+        .justify_center()
+        .when(on, (el) => el.bg(t.raised))
+        .cursor_pointer()
+        .hover((el) => el.bg(on ? t.raised : t.hover))
+        .on_click(() => setShared("agent-bar.column", key))
+        .child(div().text_size(10.5).font_medium().text_color(on ? t.foreground : t.muted).child(label))
+        .child(div().text_size(9.5).text_color(on ? t.muted : t.dim).child(count));
+    };
+    const columnTabs = h_flex()
+      .flex_none()
+      .mt(2)
+      .mb(GAP)
+      .p(2)
+      .gap(2)
+      .rounded(7)
+      .bg(t.surface)
+      .border(1)
+      .border_color(t.border)
+      .child(columnTab("systems", "Systems", `${sysRunning}/${systemList.length}`))
+      .child(columnTab("terminals", "Terminals", String(terminalAddrs.length)));
+
+    const pill = (text, color) => div()
+      .flex_none()
+      .max_w(150)
+      .truncate()
+      .px(5)
+      .h(16)
+      .rounded(4)
+      .bg(`${color}26`)
+      .text_size(9.5)
+      .font_semibold()
+      .line_height(1.6)
+      .text_color(color)
+      .child(text);
+    const sysButton = (id, label, tip, onClick, strong) => own(div())
+      .id(id)
+      .flex_none()
+      .px(6)
+      .h(18)
+      .rounded(4)
+      .flex()
+      .items_center()
+      .bg(strong ? t.solid : t.raised)
+      .text_size(10)
+      .font_medium()
+      .text_color(strong ? t.solid_foreground : t.muted)
+      .cursor_pointer()
+      .hover((el) => el.bg(strong ? t.accent : t.hover))
+      .tooltip(tip)
+      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+      .child(label);
+
+    const systemCard = (sys) => {
+      const busy = this.sysBusy.get(sys.name) ?? null;
+      const status = busy ?? sys.status;
+      const [text, color] = busy === "saving" ? ["saving…", t.working]
+        : status === "starting" ? [
+          `starting ${sys.ready}/${sys.total ?? sys.steps ?? "?"}${sys.waiting.length ? ` · ${sys.waiting.join(", ")}` : ""}`,
+          t.working]
+        : status === "stopping" ? ["stopping…", t.working]
+        : status === "failed" ? [`failed: ${sys.failed ?? "?"}`, t.blocked]
+        : status === "running" ? ["running", t.done]
+        : ["stopped", t.dim];
+      const live = status !== "stopped";
+      const showRunner = sys.runner && (sys.status === "starting" || sys.status === "failed");
+      const rows = [
+        ...(showRunner ? [terminalRow(sys.runner, "runner")] : []),
+        ...sys.members.map((m) => terminalRow(m, m.labels?.["herdr.system.step"] ?? null)),
+      ];
+      const tip = sys.defined
+        ? `${sys.name}: ${sys.steps ?? "?"} step${sys.steps === 1 ? "" : "s"} in systems.json`
+        : `${sys.name}: started by an agent (ad hoc). Save stores it as a chain.`;
+      return v_flex()
+        .id(`ab-sys-${sys.name}`)
+        .flex_none()
+        .p(5)
+        .gap(4)
+        .rounded(7)
+        .border(1)
+        .border_color(status === "failed" ? `${t.blocked}80` : t.border)
+        .bg(t.surface)
+        .child(
+          h_flex().gap(5).items_center()
+            .tooltip(sys.failed && status === "failed" ? `${tip}\n${sys.failed}` : tip)
+            .when(status === "starting" || status === "stopping" || Boolean(busy),
+              (el) => el.child(svg("mods/agent-bar/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)))
+            .when(!(status === "starting" || status === "stopping" || Boolean(busy)),
+              (el) => el.child(div().size(8).flex_none().rounded(4)
+                .when(live, (d) => d.bg(color))
+                .when(!live, (d) => d.border(1.5).border_color(t.idle ?? t.dim))))
+            .child(div().flex_1().min_w(0).truncate().line_height(1.4).text_size(11.5).font_medium()
+              .text_color(live ? t.foreground : t.muted)
+              .child(sys.defined ? sys.name : `${sys.name} · ad hoc`))
+            .child(pill(text, color))
+            .when(!sys.defined && !busy && sys.members.length > 0, (el) => el.child(
+              sysButton(`ab-sys-save-${sys.name}`, "Save", "Store these terminals in systems.json as a chain",
+                (cx) => this.hsys(cx, sys.name, "saving", ["save", sys.name]), false)))
+            .when(!busy && (sys.defined || live), (el) => el.child(
+              sysButton(`ab-sys-toggle-${sys.name}`, live ? "Stop" : "Start",
+                live ? "Stop every terminal in this system, newest first" : "Run this system's chain in a hidden runner",
+                (cx) => this.hsys(cx, sys.name, live ? "stopping" : "starting", [live ? "stop" : "start", sys.name]),
+                !live))),
+        )
+        .children(rows);
+    };
+
     return v_flex()
       .size_full()
       .bg(t.chrome)
@@ -1007,7 +1213,21 @@ export default class AgentBar extends View {
               .pb(6)
               .border_l(1)
               .border_color(t.border)
-              .child(
+              .child(columnTabs)
+              .when(column === "systems", (el) => el.child(
+                v_flex()
+                  .flex_1()
+                  .min_h(0)
+                  .gap(GAP)
+                  .overflow_y_scrollbar()
+                  .track_scroll(this.sysScroll)
+                  .when(systemList.length === 0, (el) => el.child(
+                    div().p(8).text_size(10.5).text_color(t.dim)
+                      .child("No systems. Add one to systems.json, or start one with hsys run <system> -- <cmd>."),
+                  ))
+                  .children(systemList.map(systemCard)),
+              ))
+              .when(column !== "systems", (el) => el.child(
                 v_flex()
                   .flex_1()
                   .min_h(0)
@@ -1018,7 +1238,7 @@ export default class AgentBar extends View {
                     div().p(8).text_size(10.5).text_color(t.dim).child("No terminals."),
                   ))
                   .children(terminalAddrs.map((addr) => terminalRow(byAddr.get(addr)))),
-              ),
+              )),
           ),
       );
   }

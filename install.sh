@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Installs every item in this repo into ~/.config/herdr-app, then the skills into
+# Installs every item in this repo into ~/.config/herdr-app (mods, layouts and
+# bin scripts; bins are also linked into ~/.local/bin for the live home), then the skills into
 # ~/.claude/skills. Mods and layouts are copied (not linked); anything replaced
 # is backed up under ~/.config/herdr-app/backups/. Keys are merged: a binding you
 # already have is never replaced. Herdr hot-reloads; afterwards run
@@ -30,9 +31,29 @@ owner_of() {
   exit 1
 }
 
+# The live home is the one agents use, so only it gets ~/.local/bin links.
+LIVE_HOME=0
+[[ "$HOME_DIR" -ef "$HOME/.config/herdr-app" ]] && LIVE_HOME=1
+
 installed_mods=()
 while read -r item kind rest; do
   [[ -z "${item:-}" || "$item" == \#* ]] && continue
+  if [[ "$kind" == bin ]]; then
+    mkdir -p "$HOME_DIR/bin"
+    for name in $rest; do
+      [[ -f "$REPO/$item/bin/$name" ]] || { echo "missing bin: $item/bin/$name" >&2; exit 1; }
+      cp "$REPO/$item/bin/$name" "$HOME_DIR/bin/$name"
+      chmod +x "$HOME_DIR/bin/$name"
+      if (( LIVE_HOME )); then
+        mkdir -p "$HOME/.local/bin"
+        ln -sf "$HOME_DIR/bin/$name" "$HOME/.local/bin/$name"
+        echo "  bin: $name -> $HOME_DIR/bin/$name (linked from ~/.local/bin)"
+      else
+        echo "  bin: $name -> $HOME_DIR/bin/$name"
+      fi
+    done
+    continue
+  fi
   for word in $rest; do
     case "$word" in
       keys)

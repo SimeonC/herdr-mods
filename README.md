@@ -14,11 +14,13 @@ new-task/           mods/new-task/       the ⌘T New Task dialog
 branch-cleanup/     mods/branch-cleanup/ merged/closed/stale branch cleanup
   keys.json                               cmd-shift-b
 markdown-preview/   mods/markdown-preview/ rendered review of changed Markdown
+systems/            bin/hsys             hidden, start/stop-able terminal stacks
 tasks/              layouts/tasks.json   main without the sidebar, with the bar
   mods/tasks-pane/                        the pane header, with the bar toggle
   keys.json                               cmd-shift-i, cmd-shift-f
 skills/herdr-tasks/                       a Claude skill for editing tasks.json
 skills/markdown-preview/                  a Claude skill that opens the preview
+skills/herdr-systems/                     a Claude skill for running stacks with hsys
 ```
 
 One of these is a **Claude Code plugin**, not a Herdr mod, installed separately
@@ -35,7 +37,8 @@ heavy-queue/        a Claude plugin that serialises heavy commands (tests,
 ./install.sh
 ```
 
-It copies every item into `~/.config/herdr-app` (mods, the `tasks` layout),
+It copies every item into `~/.config/herdr-app` (mods, the `tasks` layout,
+`bin/hsys`, which it also links into `~/.local/bin`),
 merges the `keys.json` bindings into yours without replacing any you already
 have, and copies `skills/herdr-tasks/` to `~/.claude/skills/`. Anything it
 replaces is backed up under `~/.config/herdr-app/backups/`.
@@ -118,6 +121,34 @@ each in-queue session's state on its card: an outlined circle with the waiting
 position, or a filled circle while it holds cores. Off-queue cards keep their
 normal status glyph. This ships with the `agent-bar` mod, so a plain
 `./install.sh` is all it needs.
+
+## Systems
+
+A system is a named group of hidden terminals, such as a server, a one-shot
+update and a worker loop, that one Start/Stop controls. The terminals get no
+tab. They show only under the agent bar's **Systems** tab, which sits beside
+**Terminals** at the top of the right column.
+
+- **Stored**: a chain of steps in `~/.config/herdr-app/systems.json`. Each step
+  has a `cmd`, a `cwd` and a ready check (`port`, `url`, `output` or `exit`).
+  Steps can depend on each other with `after`.
+- **Ad hoc**: an agent runs `hsys run <system> -- <cmd>` for each process. The
+  card's **Save** button writes the group to `systems.json` as a chain.
+
+`install.sh` puts `hsys` in `~/.config/herdr-app/bin/` and links it from
+`~/.local/bin`. The dev window gets its own copy in `.herdr-dev/bin/` and its
+own `systems.json`.
+
+```sh
+hsys ls                    # systems, state, terminals and ports
+hsys start duck-force      # run a stored chain in a hidden runner
+hsys stop duck-force       # interrupt, kill and remove, newest first
+hsys run demo -- python3 -m http.server 8765
+hsys save demo
+```
+
+The `herdr-systems` skill tells agents to use `hsys run` instead of opening a
+tab per process. See `systems/RECIPE.md` for the chain format and how it works.
 
 ## Task chips
 

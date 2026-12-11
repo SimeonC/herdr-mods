@@ -36,7 +36,13 @@ One bar, top to bottom:
   folder name (its pane's cwd, truncated with an ellipsis). Below that, any
   listening TCP ports in a fixed two-column grid; each port label truncates with
   an ellipsis, clicking the port focuses its terminal, and the ↗ opens the URL.
-  Rows follow space and tab order.
+  Rows follow space and tab order. At the top of the column, a segmented control
+  switches between **Systems `running/total`** and **Terminals `n`**. The choice
+  is kept in the shared value `agent-bar.column`, and
+  `herdr-app do agent-bar.toggleColumn` flips it. Terminals labelled
+  `herdr.system` are left out of Terminals. Systems shows them as one card per
+  system, with a state pill, Start/Stop and, for an ad-hoc system, Save. All
+  three run `$HERDR_APP_HOME/bin/hsys`. See `systems/RECIPE.md`.
 
 ## How it behaves
 
