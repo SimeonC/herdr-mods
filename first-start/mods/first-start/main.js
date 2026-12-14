@@ -537,15 +537,21 @@ export default class FirstStart extends View {
     const errors = data?.errors ?? [];
     const allGroups = data?.groupsAll ?? data?.groups ?? [];
     const groups = this.showAutomated ? allGroups : (data?.groups ?? []);
-    const subChatCount = allGroups.reduce((count, group) =>
-      count + group.sessions.filter((session) => session.automated).length, 0);
     const todayKind = this.todayKind ?? data?.todayKind ?? null;
     const todayHoliday = data?.todayHoliday ?? null;
+    const viewKind = todayKind === "dayoff" ? "weekend" : "weekday";
+    const viewLabel = viewKind === "weekend" ? "Day off" : "Workday";
+    const group = groups.find((item) => item.kind === viewKind) ?? null;
+    const allGroup = allGroups.find((item) => item.kind === viewKind) ?? null;
+    const subChatCount = allGroup
+      ? allGroup.sessions.filter((session) => session.automated).length
+      : 0;
     const sessionMatches = (session) => !q || [
       session.title, session.cwd, session.branch, session.firstPrompt, session.lastPrompt,
     ].join(" ").toLowerCase().includes(q);
-    const visibleCount = groups.reduce((count, group) =>
-      count + group.sessions.filter(sessionMatches).length, 0);
+    const visibleCount = group
+      ? group.sessions.filter(sessionMatches).length
+      : 0;
     const projects = (data?.projects ?? []).filter((project) => !q
       || [project.repo, project.name, project.branch, project.path]
         .join(" ").toLowerCase().includes(q));
@@ -683,13 +689,7 @@ export default class FirstStart extends View {
 
     const groupView = (group) => {
       const sessions = group.sessions.filter(sessionMatches);
-      if (sessions.length === 0) return div().flex_none();
-      return v_flex().gap(0)
-        .child(sectionHeader(group.title, group.subtitle, group.holidays ?? []))
-        .when(sessions.length === 0, (el) => el.child(
-          div().px(16).pb(8).text_size(11).text_color(t.dim).child("No sessions on this day."),
-        ))
-        .children(sessions.map(sessionCard));
+      return v_flex().gap(0).children(sessions.map(sessionCard));
     };
 
     const projectCard = (project) => own(h_flex()).flex_none()
@@ -776,11 +776,27 @@ export default class FirstStart extends View {
             .child([row.place, row.cwd ? projectLabel(row.cwd) : null].filter(Boolean).join(" · "))),
       );
 
+    const holidayText = group?.holidays?.length ? ` · ${group.holidays.join(", ")}` : "";
     const subtitle = this.error
       ? this.error
       : data
-        ? `${groups.map((group) => `${group.title}: ${group.subtitle}`).join("  ·  ") || "No recent sessions"}  ·  scanned ${ago(this.scanAt)}`
+        ? group
+          ? `${viewLabel} recap · ${group.subtitle}${holidayText} · scanned ${ago(this.scanAt)}`
+          : `${viewLabel} recap · no sessions · scanned ${ago(this.scanAt)}`
         : "Reading your sessions…";
+
+    const emptyTitle = q
+      ? "No sessions match the filter."
+      : subChatCount > 0
+        ? "No main-work sessions in this view; the sub-chats are hidden."
+        : viewKind === "weekend"
+          ? "No weekend/holiday sessions in the lookback window."
+          : "No sessions on the last working day before today.";
+    const emptyHint = q
+      ? "Clear the filter to see the whole view."
+      : subChatCount > 0
+        ? "Use the Sub-chats button above to show them."
+        : "The lookback and holiday overrides are in first-start.json.";
 
     const header = h_flex()
       .h(58).px(16).gap(12).items_center()
@@ -896,17 +912,11 @@ export default class FirstStart extends View {
           .child(button("fs-retry", "Retry", (cx) => this.refresh(cx, true), { primary: true })),
       ))
       .when(Boolean(data), (el) => el
-        .children(groups.map(groupView))
-        .when(visibleCount === 0, (el) => el.child(
+        .when(group && visibleCount > 0, (inner) => inner.child(groupView(group)))
+        .when(visibleCount === 0, (inner) => inner.child(
           v_flex().p(28).gap(4).items_center()
-            .child(div().text_size(12.5).text_color(t.muted).child(
-              subChatCount > 0
-                ? "No main-work sessions; the sub-chats are hidden."
-                : "No sessions found in the lookback window."))
-            .child(div().text_size(10.5).text_color(t.dim).child(
-              subChatCount > 0
-                ? "Use the Sub-chats button above to show them."
-                : "The lookback and holiday overrides are in first-start.json.")),
+            .child(div().text_size(12.5).text_color(t.muted).child(emptyTitle))
+            .child(div().text_size(10.5).text_color(t.dim).child(emptyHint)),
         ))
         .child(div().h(14)));
 

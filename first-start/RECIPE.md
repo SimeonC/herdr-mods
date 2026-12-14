@@ -19,23 +19,23 @@ today's setting; the dialog also opens from ⌘⇧R, the command palette, or
 
 A 1040×780 dialog, top to bottom:
 
-- **Header**: "Welcome back", the two group dates and when the scan ran, rescan
-  and close.
+- **Header**: "Welcome back", the selected view's date, any holiday and when
+  the scan ran, rescan and close.
 - **Today row**: a full-width row with today's date and two extra-large card
   buttons, **Workday** and **Day off** (briefcase and moon icons). The active
-  classification is filled; clicking either writes today's override.
+  classification is filled; clicking either writes today's override and
+  switches the whole session view.
 - **Search row**: a filter over sessions, checkouts, PRs and tickets, a
   **Sub-chats N** toggle, plus counts for sessions, checkouts, dirty checkouts,
   PRs and tickets.
-- **Last weekday**: the latest working day *before today* that has sessions.
+- **Session view**: one list, chosen by today's setting. **Workday** shows the
+  latest working day *before today*; **Day off** shows the contiguous
+  non-working run around the latest non-working day (for example Sat 12 –
+  Sun 13 Dec, or a Saturday-to-Monday run when Monday is a public holiday).
   The whole row is the action: click it to focus a live session or resume a
   stopped one. A **live** badge starts the title line; then the AI title,
   branch, model badge, project, last prompt, prompt count and last activity.
   The folder icon on the right opens the folder without resuming.
-- **Weekend / holiday**: the contiguous non-working run around the latest
-  non-working day that has sessions (for example Sat 12 – Sun 13 Dec, or a
-  Saturday-to-Monday run when Monday is a public holiday). Named holidays show
-  as badges.
 - **Where things stand**, two columns:
   - **Checkouts**: one row per worktree that had a session — repo, branch,
     dirty-file count, ahead/behind and last commit.
@@ -63,9 +63,11 @@ badge, and anything touching quantizer work carries a **quantizer** badge.
   Friday, not the work already done today. The weekend group is the contiguous
   non-working run around the latest non-working day with a session; the run can
   span Saturday, Sunday and public holidays. A session that started Friday and
-  ran into Saturday counts as Saturday. Groups are built twice: `groups` from
-  main-work sessions only and `groupsAll` including automated sub-chats; the
-  dialog uses the first unless **Sub-chats** is on.
+  ran into Saturday counts as Saturday. The dialog shows **one** group at a
+  time: **Workday** selects the weekday group, **Day off** the weekend group.
+  Groups are built twice: `groups` from main-work sessions only and `groupsAll`
+  including automated sub-chats; the dialog uses the first unless
+  **Sub-chats** is on.
 - **Holidays** are Japan's public holidays: fixed dates, Happy-Monday holidays,
   the equinox approximation, substitute holidays for Sunday holidays,
   citizens' holidays between two holidays, and the 2020/2021 Olympic moves.
@@ -171,12 +173,12 @@ badge, and anything touching quantizer work carries a **quantizer** badge.
   does not reopen it.
 - ⌘⇧R and the command palette open the dialog; the Agent bar's single
   **Workday / Day off** button swaps display and opens it, and the dialog's
-  cards set today's classification.
+  cards set today's classification and switch the whole session view.
 - Clicking a session row focuses a live session, or resumes a stopped one in
   the space holding its folder (or a new space named after it).
 - The **Today** row's **Workday** and **Day off** cards set today's
-  classification; **Edit dates…** opens `first-start.json` for future
-  overrides.
+  classification and switch the whole session view; **Edit dates…** opens
+  `first-start.json` for future overrides.
 - The **Sub-chats N** toggle reveals automated skill runs and preview sessions,
   with **auto** / **quantizer** badges; the default view counts only main work.
 - Session cards show the model used (e.g. **Opus 4.5**).

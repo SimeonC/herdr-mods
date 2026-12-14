@@ -162,13 +162,14 @@ dialog's **+ Task** form.
 ## First-start recap
 
 `first-start` opens a **Welcome back** dialog the first time Herdr starts after
-the computer boots. It shows two session groups — the most recent weekday
-before today with work, and the most recent weekend/holiday run — plus the
-checkouts, open PRs, duck-force tickets and live agents behind them. Session
-cards show the model used. **Continue** focuses a session that is still live,
-otherwise resumes it with `claude --resume` in the space holding its folder.
-Automated skill runs and preview sessions are hidden behind a **Sub-chats**
-toggle, and large **Workday** / **Day off** buttons set today's classification.
+the computer boots. It shows one session view chosen by today's **Workday** /
+**Day off** setting — the last weekday before today, or the latest
+weekend/holiday run — plus the checkouts, open PRs, duck-force tickets and live
+agents behind them. Session cards show the model used. Clicking a session row
+focuses it if live, otherwise resumes it with `claude --resume` in the space
+holding its folder. Automated skill runs and preview sessions are hidden behind
+a **Sub-chats** toggle, and the large **Workday** / **Day off** cards set
+today's classification and switch the view.
 
 The auto-open is a zero-size `first-start-cache` block in the `tasks` layout; a
 layout without it still opens the dialog from ⌘⇧R, the command palette, or
