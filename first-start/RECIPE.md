@@ -11,8 +11,8 @@ folder.
 zero-size `first-start-cache` block to the active layout (the `tasks` layout
 has one), merge `keys.json` (`cmd-shift-r` → `mod.open:first-start`), and run
 `herdr-app check ~/.config/herdr-app/mods/first-start`. The block is what makes
-it open on boot and lets the Agent bar's **Workday** / **Day off** buttons reach
-the mod; the dialog also opens from ⌘⇧R, the command palette, or
+it open on boot and lets the Agent bar's **Workday / Day off** button reflect
+today's setting; the dialog also opens from ⌘⇧R, the command palette, or
 `herdr-app do mod.open --name first-start`.
 
 ## What you see
@@ -83,10 +83,11 @@ badge, and anything touching quantizer work carries a **quantizer** badge.
   ```
   `extraHolidays` makes a weekday non-working; `workdays` makes a weekend or
   holiday working and splits a non-working run there.
-- **Agent bar buttons.** The Agent bar's **Workday** / **Day off** buttons run
-  `first-start.workday` / `first-start.dayoff`. The background copy handles
-  them with the same write and sets `shared("first-start.todayKind")`, so the
-  bar highlights the active one (Day off green, Workday neutral).
+- **Agent bar button.** The Agent bar has one **Workday / Day off** button. It
+  swaps its label and icon with `shared("first-start.todayKind")` (Day off
+  green, Workday neutral) and opens this dialog; the dialog's **Workday** /
+  **Day off** cards do the saving. The background copy publishes the shared
+  value from the cache on start and after every scan.
 - **Sessions** come from `~/.claude/projects/*/*.jsonl`. Only files modified
   inside the lookback are read, and each is read head-and-tail rather than
   whole. The AI title, first real prompt, last real prompt, cwd, branch, last
@@ -133,8 +134,8 @@ badge, and anything touching quantizer work carries a **quantizer** badge.
 
 - The auto-open needs the zero-size block in the **active** layout. The `tasks`
   layout has it; other layouts get ⌘⇧R and the palette entry only. The Agent
-  bar's day buttons also need this copy to handle `first-start.workday` /
-  `first-start.dayoff`.
+  bar's day button also needs this copy to publish
+  `shared("first-start.todayKind")`; without it, it shows Workday.
 - The block is zero-size and sits at the end of the root children. The `tasks`
   invert toggle moves zero-size blocks to the far end, so it stays out of the
   divider.
@@ -168,8 +169,9 @@ badge, and anything touching quantizer work carries a **quantizer** badge.
 - On a new boot (or after deleting `first-start-state.json`) the dialog opens
   once; closing it and switching layouts or restarting Herdr on the same boot
   does not reopen it.
-- ⌘⇧R and the command palette open the dialog; the Agent bar's **Workday** /
-  **Day off** buttons set today's classification.
+- ⌘⇧R and the command palette open the dialog; the Agent bar's single
+  **Workday / Day off** button swaps display and opens it, and the dialog's
+  cards set today's classification.
 - Clicking a session row focuses a live session, or resumes a stopped one in
   the space holding its folder (or a new space named after it).
 - The **Today** row's **Workday** and **Day off** cards set today's

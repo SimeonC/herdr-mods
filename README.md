@@ -172,11 +172,12 @@ toggle, and large **Workday** / **Day off** buttons set today's classification.
 
 The auto-open is a zero-size `first-start-cache` block in the `tasks` layout; a
 layout without it still opens the dialog from ⌘⇧R, the command palette, or
-`herdr-app do mod.open --name first-start`. The Agent bar's **Workday** /
-**Day off** buttons write today's override (and need that block to reach the
-mod). Holidays are Japan's public holidays plus `extraHolidays`/`workdays` in
-`~/.config/herdr-app/first-start.json`; the recap's **Workday** / **Day off**
-cards write the same override and **Edit dates…** opens the file. See
+`herdr-app do mod.open --name first-start`. The Agent bar has one
+**Workday / Day off** button that swaps its label and icon with today's setting
+and opens the recap; the dialog's **Workday** / **Day off** cards write the
+override (the button needs that block to reflect the setting). Holidays are
+Japan's public holidays plus `extraHolidays`/`workdays` in
+`~/.config/herdr-app/first-start.json`; **Edit dates…** opens the file. See
 `first-start/RECIPE.md` for the grouping rules, the data sources and the
 cache/state files.
 
