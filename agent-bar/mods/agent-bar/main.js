@@ -898,6 +898,8 @@ export default class AgentBar extends View {
       .child(div().text_size(10.5).text_color(t.muted).child("Markdown"));
 
     const dayoff = todayKind === "dayoff";
+    // Day off is green; status `done` is blue in themes like Herdr 98.
+    const green = t.ansi2 ?? t.done;
     const dayButton = own(h_flex())
       .id("ab-day")
       .h(24)
@@ -905,16 +907,16 @@ export default class AgentBar extends View {
       .pr(8)
       .gap(4)
       .rounded(6)
-      .bg(dayoff ? `${t.done}1f` : t.raised)
+      .bg(dayoff ? `${green}1f` : t.raised)
       .items_center()
       .cursor_pointer()
-      .hover((el) => el.bg(dayoff ? `${t.done}2e` : t.hover))
+      .hover((el) => el.bg(dayoff ? `${green}2e` : t.hover))
       .tooltip(dayoff ? "Day off · open the recap" : "Workday · open the recap")
       .on_click(() => run("mod.open", { name: "first-start" }))
       .child(svg(`mods/agent-bar/${dayoff ? "dayoff" : "workday"}.svg`).size(12).flex_none()
-        .text_color(dayoff ? t.done : t.muted))
+        .text_color(dayoff ? green : t.muted))
       .child(div().text_size(10.5)
-        .text_color(dayoff ? t.done : t.muted).child(dayoff ? "Day off" : "Workday"));
+        .text_color(dayoff ? t.foreground : t.muted).child(dayoff ? "Day off" : "Workday"));
 
     // The queue badge's hover card: CPU budget, then every task and the cores
     // it asks for, with waiting tasks in their queue order.

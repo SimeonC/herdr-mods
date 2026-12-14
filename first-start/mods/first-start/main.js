@@ -612,27 +612,26 @@ export default class FirstStart extends View {
     const dayCard = (kind, label, subtitle, icon, tip) => {
       const active = todayKind === kind;
       const dayoff = kind === "dayoff";
-      const activeBg = dayoff ? t.done : t.accent;
-      const activeFg = dayoff ? t.solid_foreground : t.accent_foreground;
-      const baseBg = dayoff ? `${t.done}1f` : t.raised;
-      const baseFg = dayoff ? t.done : t.muted;
+      // Both active cards use the agent bar button's lighter style: the layout
+      // accent for Workday, green for Day off.
+      const accent = dayoff ? (t.ansi2 ?? t.done) : t.accent;
       return own(h_flex())
         .id(`fs-today-${kind}`)
         .flex_1().h(64).px(16).gap(12).rounded(10)
-        .bg(active ? activeBg : baseBg)
-        .border_1().border_color(active ? activeBg : (dayoff ? `${t.done}33` : t.border))
+        .bg(active ? `${accent}1f` : t.raised)
+        .border_1().border_color(active ? accent : t.border)
         .items_center().cursor_pointer()
-        .when(!active, (el) => el.hover((e) => e.bg(dayoff ? `${t.done}2e` : t.hover)))
+        .when(!active, (el) => el.hover((e) => e.bg(t.hover)))
         .tooltip(tip)
         .on_click((_e, cx) => this.setToday(kind, cx))
         .child(svg(`mods/first-start/${icon}.svg`).size(24).flex_none()
-          .text_color(active ? activeFg : baseFg))
+          .text_color(active ? accent : t.muted))
         .child(
           v_flex().flex_1().min_w(0).gap(1)
             .child(div().text_size(14).font_semibold()
-              .text_color(active ? activeFg : (dayoff ? t.done : t.foreground)).child(label))
+              .text_color(t.foreground).child(label))
             .child(div().truncate().text_size(10.5)
-              .text_color(active ? activeFg : (dayoff ? t.done : t.dim)).child(subtitle)),
+              .text_color(t.dim).child(subtitle)),
         );
     };
 
