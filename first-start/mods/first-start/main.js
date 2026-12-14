@@ -160,7 +160,9 @@ export default class FirstStart extends View {
         cx.notify();
       }
       await this.refresh(cx, !cache);
-      cx.timer.every(5 * 60 * 1000, (cx) => this.refresh(cx, false));
+      cx.timer.every(5 * 60 * 1000, (cx) => {
+        cx.spawn(async (cx) => { await this.refresh(cx, false); });
+      });
     });
     cx.spawn(async (cx) => {
       try {
@@ -306,7 +308,13 @@ export default class FirstStart extends View {
     });
   }
 
-  async continueSession(session, cx) {
+  continueSession(session, cx) {
+    cx.spawn(async (cx) => {
+      await this.resumeSession(session, cx);
+    });
+  }
+
+  async resumeSession(session, cx) {
     if (!session || this.busy) return;
     const live = this.liveAgentFor(session);
     if (live) {
@@ -417,7 +425,13 @@ export default class FirstStart extends View {
     }
   }
 
-  async setToday(kind, cx) {
+  setToday(kind, cx) {
+    cx.spawn(async (cx) => {
+      await this.saveToday(kind, cx);
+    });
+  }
+
+  async saveToday(kind, cx) {
     if (this.todayBusy) return;
     const current = this.todayKind ?? this.data?.todayKind ?? null;
     if (current === kind) return;
@@ -597,23 +611,28 @@ export default class FirstStart extends View {
 
     const dayCard = (kind, label, subtitle, icon, tip) => {
       const active = todayKind === kind;
+      const dayoff = kind === "dayoff";
+      const activeBg = dayoff ? t.done : t.accent;
+      const activeFg = dayoff ? t.solid_foreground : t.accent_foreground;
+      const baseBg = dayoff ? `${t.done}1f` : t.raised;
+      const baseFg = dayoff ? t.done : t.muted;
       return own(h_flex())
         .id(`fs-today-${kind}`)
         .flex_1().h(64).px(16).gap(12).rounded(10)
-        .bg(active ? t.accent : t.raised)
-        .border_1().border_color(active ? t.accent : t.border)
+        .bg(active ? activeBg : baseBg)
+        .border_1().border_color(active ? activeBg : (dayoff ? `${t.done}33` : t.border))
         .items_center().cursor_pointer()
-        .when(!active, (el) => el.hover((e) => e.bg(t.hover)))
+        .when(!active, (el) => el.hover((e) => e.bg(dayoff ? `${t.done}2e` : t.hover)))
         .tooltip(tip)
         .on_click((_e, cx) => this.setToday(kind, cx))
         .child(svg(`mods/first-start/${icon}.svg`).size(24).flex_none()
-          .text_color(active ? t.accent_foreground : t.muted))
+          .text_color(active ? activeFg : baseFg))
         .child(
           v_flex().flex_1().min_w(0).gap(1)
             .child(div().text_size(14).font_semibold()
-              .text_color(active ? t.accent_foreground : t.foreground).child(label))
+              .text_color(active ? activeFg : (dayoff ? t.done : t.foreground)).child(label))
             .child(div().truncate().text_size(10.5)
-              .text_color(active ? t.accent_foreground : t.dim).child(subtitle)),
+              .text_color(active ? activeFg : (dayoff ? t.done : t.dim)).child(subtitle)),
         );
     };
 
@@ -810,7 +829,9 @@ export default class FirstStart extends View {
       )
       .child(
         h_flex().flex_none().gap(3)
-          .child(iconButton("fs-refresh", "refresh", "Rescan", (cx) => this.refresh(cx, true)))
+          .child(iconButton("fs-refresh", "refresh", "Rescan", (cx) => {
+            cx.spawn(async (cx) => { await this.refresh(cx, true); });
+          }))
           .child(iconButton("fs-close", "x", "Close", () => this.close())),
       );
 
@@ -909,7 +930,9 @@ export default class FirstStart extends View {
       .when(this.error && !data, (el) => el.child(
         v_flex().p(28).gap(8).items_center()
           .child(div().text_size(12).text_color(t.blocked).child(this.error))
-          .child(button("fs-retry", "Retry", (cx) => this.refresh(cx, true), { primary: true })),
+          .child(button("fs-retry", "Retry", (cx) => {
+            cx.spawn(async (cx) => { await this.refresh(cx, true); });
+          }, { primary: true })),
       ))
       .when(Boolean(data), (el) => el
         .when(group && visibleCount > 0, (inner) => inner.child(groupView(group)))
