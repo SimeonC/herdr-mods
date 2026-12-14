@@ -44,8 +44,8 @@ One bar, top to bottom:
   `herdr-app do agent-bar.toggleColumn` flips it. Terminals labelled
   `herdr.system` are left out of Terminals. Systems shows them as one card per
   system, with a state pill, Start/Stop, Restart while running and, for an
-  ad-hoc system, Save; a row of `↻ <step>` chips restarts one step. All of these
-  run `$HERDR_APP_HOME/bin/hsys`. See `systems/RECIPE.md`.
+  ad-hoc system, Save; each member row carries its own `↻` to restart that step.
+  All of these run `$HERDR_APP_HOME/bin/hsys`. See `systems/RECIPE.md`.
 
 ## How it behaves
 

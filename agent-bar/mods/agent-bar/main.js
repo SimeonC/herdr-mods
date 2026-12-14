@@ -681,6 +681,24 @@ export default class AgentBar extends View {
     for (const addr of order) if (!parentOf.get(addr)) walk(addr);
     for (const addr of order) walk(addr);
 
+    const sysButton = (id, label, tip, onClick, strong) => own(div())
+      .id(id)
+      .flex_none()
+      .px(6)
+      .h(18)
+      .rounded(4)
+      .flex()
+      .items_center()
+      .bg(strong ? t.solid : t.raised)
+      .text_size(10)
+      .font_medium()
+      .text_color(strong ? t.solid_foreground : t.muted)
+      .cursor_pointer()
+      .hover((el) => el.bg(strong ? t.accent : t.hover))
+      .tooltip(tip)
+      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+      .child(label);
+
     // Ports in a fixed two-column grid: a short one keeps its half, a long one
     // truncates rather than pushing the grid around.
     const portGrid = (servers) =>
@@ -688,7 +706,8 @@ export default class AgentBar extends View {
         .children(servers.map((s) => this.portCell(t, s)));
 
     // One row per non-agent terminal: status, icon, project, then its ports.
-    const terminalRow = (term, override = null) => {
+    // A system member also gets its own restart chip on the row.
+    const terminalRow = (term, override = null, restart = null) => {
       const pane = paneMap.get(term.address) ?? null;
       const servers = attached.get(term.address) ?? [];
       const q = queue.get(term.address) ?? null;
@@ -705,6 +724,7 @@ export default class AgentBar extends View {
         && ((pane && focus.pane === pane) || focus.terminal === term.address));
       return own(v_flex())
         .id(`ab-term-${term.address}`)
+        .w_full()
         .flex_none()
         .p(5)
         .gap(3)
@@ -723,7 +743,7 @@ export default class AgentBar extends View {
           props: { tab: "pane", target: { pane, terminal: term.address } },
         }))
         .child(
-          h_flex().gap(5).items_center()
+          h_flex().w_full().gap(5).items_center()
             .when(Boolean(q), (el) => el.child(statusGlyph(t, term.status, q)))
             .when(!q && Boolean(term.status), (el) => el.child(statusGlyph(t, term.status)))
             .when(!q && !term.status, (el) => el.child(
@@ -732,7 +752,9 @@ export default class AgentBar extends View {
             .when(Boolean(pic), (el) => el.child(pic))
             .when(!pic, (el) => el.child(svg("mods/agent-bar/terminal.svg").size(13).flex_none().text_color(t.muted)))
             .child(div().flex_1().min_w(0).truncate().line_height(1.4).text_size(11.5).font_medium()
-              .text_color(isFocused ? t.foreground : t.muted).child(label)),
+              .text_color(isFocused ? t.foreground : t.muted).child(label))
+            .when(Boolean(restart), (el) => el.child(
+              sysButton(restart.id, "↻", restart.tip, (cx) => restart.run(cx), false))),
         )
         .when(servers.length > 0, (el) => el.child(portGrid(servers)));
     };
@@ -1116,23 +1138,6 @@ export default class AgentBar extends View {
       .line_height(1.6)
       .text_color(color)
       .child(text);
-    const sysButton = (id, label, tip, onClick, strong) => own(div())
-      .id(id)
-      .flex_none()
-      .px(6)
-      .h(18)
-      .rounded(4)
-      .flex()
-      .items_center()
-      .bg(strong ? t.solid : t.raised)
-      .text_size(10)
-      .font_medium()
-      .text_color(strong ? t.solid_foreground : t.muted)
-      .cursor_pointer()
-      .hover((el) => el.bg(strong ? t.accent : t.hover))
-      .tooltip(tip)
-      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
-      .child(label);
 
     const systemCard = (sys) => {
       const busy = this.sysBusy.get(sys.name) ?? null;
@@ -1150,7 +1155,17 @@ export default class AgentBar extends View {
       const showRunner = sys.runner && (sys.status === "starting" || sys.status === "failed");
       const rows = [
         ...(showRunner ? [terminalRow(sys.runner, "runner")] : []),
-        ...sys.members.map((m) => terminalRow(m, m.labels?.["herdr.system.step"] ?? null)),
+        // Each member row carries its own restart chip, so one locked-up
+        // process can be re-run without restarting the whole system.
+        ...sys.members.map((m) => {
+          const stepId = m.labels?.["herdr.system.step"] ?? null;
+          const restart = stepId && !busy ? {
+            id: `ab-sys-step-${sys.name}-${stepId}`,
+            tip: `Restart ${sys.name}/${stepId} only`,
+            run: (cx) => this.hsys(cx, sys.name, "restarting", ["restart", sys.name, "--step", stepId]),
+          } : null;
+          return terminalRow(m, stepId, restart);
+        }),
       ];
       const tip = sys.defined
         ? `${sys.name}: ${sys.steps ?? "?"} step${sys.steps === 1 ? "" : "s"} in systems.json`
@@ -1170,7 +1185,7 @@ export default class AgentBar extends View {
         .border_color(status === "failed" ? `${t.blocked}80` : t.border)
         .bg(t.surface)
         .child(
-          h_flex().gap(5).items_center()
+          h_flex().w_full().gap(5).items_center()
             .tooltip(sys.failed && status === "failed" ? `${tip}\n${sys.failed}` : tip)
             .when(status === "starting" || status === "stopping" || Boolean(busy),
               (el) => el.child(svg("mods/agent-bar/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)))
@@ -1198,22 +1213,6 @@ export default class AgentBar extends View {
             (cx) => this.hsys(cx, sys.name, live ? "stopping" : "starting", [live ? "stop" : "start", sys.name]),
             !live));
         card = card.child(actions);
-      }
-      // One restart chip per step, so a single locked-up process can be re-run.
-      if (!busy) {
-        let chips = h_flex().gap(4).flex_wrap();
-        let any = false;
-        for (const m of sys.members) {
-          const stepId = m.labels?.["herdr.system.step"] ?? null;
-          if (!stepId) continue;
-          any = true;
-          chips = chips.child(sysButton(
-            `ab-sys-step-${sys.name}-${stepId}`, `↻ ${stepId}`,
-            `Restart ${sys.name}/${stepId} only`,
-            (cx) => this.hsys(cx, sys.name, "restarting", ["restart", sys.name, "--step", stepId]),
-            false));
-        }
-        if (any) card = card.child(chips);
       }
       for (const row of rows) card = card.child(row);
       return card;
