@@ -5,7 +5,7 @@
 set -euo pipefail
 HOME_DIR="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 REPO="$(cd "$(dirname "$0")" && pwd)"
-EXCLUDES=(--exclude gpui-kit.d.ts --exclude jsconfig.json --exclude .DS_Store --exclude '*.error' --exclude node_modules)
+EXCLUDES=(--exclude gpui-kit.d.ts --exclude jsconfig.json --exclude .DS_Store --exclude '*.error' --exclude node_modules --exclude __pycache__ --exclude '*.pyc')
 
 # The item folder that owns a mod: the one named after it, else the first with mods/<mod>.
 owner_of() {

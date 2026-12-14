@@ -20,7 +20,8 @@ One bar, top to bottom:
   button (⌘N) that runs `space.new` in the focused terminal's folder; then,
   right-aligned, `Cleaning N…` or `N to clean`
   (opens `branch-cleanup`), `N needs you` (blocked agents), agent and terminal
-  counts, a **Markdown** button (opens the Markdown review for the focused tab),
+  counts, a **Recap** button (opens the `first-start` welcome-back dialog), a
+  **Markdown** button (opens the Markdown review for the focused tab),
   then five icon buttons: swap-vertical (moves the bar to the other edge,
   ⌘⇧I), collapse (hides the bar, ⌘⇧F), Files (toggles the right-hand panel),
   Commands (command palette), plus (Herdr's new-tab menu).
@@ -84,7 +85,8 @@ One bar, top to bottom:
 `nextCommand`, `appHome`, `readTextFile`, `writeTextFile`, `hc`). Commands:
 `pane.focus`, `terminal.peek`, `space.new`, `tab.rename`,
 `layout.show`/`layout.hide`/`layout.select`, `app.palette`,
-`mod.open` (`branch-cleanup`, `new-task`, `new-menu`, `markdown-preview`),
+`mod.open` (`branch-cleanup`, `new-task`, `new-menu`, `markdown-preview`,
+`first-start`),
 `markdown-preview.toggle`, `overlay` via the app.
 Programs: `hc run`, `lsof -nP -iTCP -sTCP:LISTEN -F pcn`, `ps -axo pid=,ppid=`,
 `open <url>`.

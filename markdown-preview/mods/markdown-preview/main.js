@@ -1165,6 +1165,7 @@ export default class MarkdownPreview extends View {
       .w(width)
       .h(height)
       .bg(t.popover)
+      .rounded(10)
       .on_window_mouse_move((event, cx) => this.onResize(event, cx))
       .on_window_mouse_up("left", (_event, cx) => this.endResize(cx))
       .text_color(t.foreground)

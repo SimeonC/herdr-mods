@@ -10,7 +10,7 @@ HOME_DIR="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 SKILLS_DIR="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
 REPO="$(cd "$(dirname "$0")" && pwd)"
 BK="$HOME_DIR/backups/install-$(date +%Y%m%d%H%M%S)"
-EXCLUDES=(--exclude gpui-kit.d.ts --exclude jsconfig.json --exclude .DS_Store --exclude '*.error' --exclude node_modules)
+EXCLUDES=(--exclude gpui-kit.d.ts --exclude jsconfig.json --exclude .DS_Store --exclude '*.error' --exclude node_modules --exclude __pycache__ --exclude '*.pyc')
 
 mkdir -p "$HOME_DIR/mods" "$HOME_DIR/layouts"
 

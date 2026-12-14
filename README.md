@@ -13,6 +13,7 @@ new-task/           mods/new-task/       the ⌘T New Task dialog
   keys.json                               cmd-t
 branch-cleanup/     mods/branch-cleanup/ merged/closed/stale branch cleanup
   keys.json                               cmd-shift-b
+first-start/        mods/first-start/    the first-launch-after-boot recap
 markdown-preview/   mods/markdown-preview/ rendered review of changed Markdown
 systems/            bin/hsys             hidden, start/stop-able terminal stacks
 tasks/              layouts/tasks.json   main without the sidebar, with the bar
@@ -46,7 +47,7 @@ replaces is backed up under `~/.config/herdr-app/backups/`.
 Then check the mods and switch layout:
 
 ```sh
-for m in agent-bar tasks-pane new-task branch-cleanup markdown-preview; do
+for m in agent-bar tasks-pane new-task branch-cleanup markdown-preview first-start; do
   herdr-app check ~/.config/herdr-app/mods/$m
 done
 herdr-app do layout.switch --name tasks
@@ -157,6 +158,26 @@ The New Task dialog's chips are plain JSON in
 global tasks. The `herdr-tasks` skill (installed with `install.sh`) tells an
 agent the format and the safe way to add one; you can also add tasks from the
 dialog's **+ Task** form.
+
+## First-start recap
+
+`first-start` opens a **Welcome back** dialog the first time Herdr starts after
+the computer boots. It shows two session groups — the most recent weekday
+before today with work, and the most recent weekend/holiday run — plus the
+checkouts, open PRs, duck-force tickets and live agents behind them. Session
+cards show the model used. **Continue** focuses a session that is still live,
+otherwise resumes it with `claude --resume` in the space holding its folder.
+Automated skill runs and preview sessions are hidden behind a **Sub-chats**
+toggle, and large **Workday** / **Day off** buttons set today's classification.
+
+The auto-open is a zero-size `first-start-cache` block in the `tasks` layout; a
+layout without it still opens the dialog from the Agent bar's **Recap** button,
+⌘⇧R, the command palette, or
+`herdr-app do mod.open --name first-start`. Holidays are Japan's public holidays
+plus `extraHolidays`/`workdays` in `~/.config/herdr-app/first-start.json`; the
+**Workday** / **Day off** buttons write today's override and **Edit dates…**
+opens the file. See `first-start/RECIPE.md` for the grouping rules, the data
+sources and the cache/state files.
 
 ## Markdown review
 

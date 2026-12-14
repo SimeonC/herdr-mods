@@ -1280,7 +1280,7 @@ export default class BranchCleanup extends View {
       .when(!showHistory, (el) => el.child(button("bc-clean", `Clean ${selected.length}`,
         (cx) => this.clean(cx, overlay), { primary: true, disabled: selected.length === 0 })));
 
-    return v_flex().size_full().bg(t.surface).child(header).child(body).child(footer);
+    return v_flex().size_full().bg(t.surface).rounded(10).child(header).child(body).child(footer);
   }
 }
 

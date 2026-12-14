@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "title": "Welcome back",
+  "overlay": { "kind": "dialog", "width": 1040, "height": 780 },
+  "palette": [
+    {
+      "title": "Welcome back (first start recap)",
+      "command": "mod.open",
+      "args": { "name": "first-start" },
+      "words": "first start welcome recap sessions week weekday weekend holiday continue resume work"
+    }
+  ]
+}

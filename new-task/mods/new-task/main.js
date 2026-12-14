@@ -2812,6 +2812,7 @@ export default class NewTask extends View {
       .p(12)
       .gap(8)
       .bg(t.popover)
+      .rounded(10)
       .text_size(13)
       .on_action("new_task_cycle_action", (_e, cx) => {
         this.cycleTab(1, cx);
