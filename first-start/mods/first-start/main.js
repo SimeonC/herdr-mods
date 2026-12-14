@@ -5,7 +5,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import {
-  agents, appHome, checking, closeOverlay, exec, hc, knownAgents, nextCommand,
+  agents, appHome, checking, closeOverlay, exec, knownAgents, nextCommand,
   notify, openOverlay, panes, props, readTextFile, run, setShared, shared,
   spaces, theme, writeTextFile,
 } from "herdr";
@@ -22,10 +22,6 @@ const scriptPath = () => `${appHome()}/mods/first-start/recap.py`;
 const own = (el) =>
   el.on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_mouse_down("right", (_e, cx) => cx.stop_propagation());
-
-function randomId(prefix) {
-  return prefix + Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
-}
 
 function ago(ms) {
   if (!ms) return "";
@@ -334,35 +330,21 @@ export default class FirstStart extends View {
     this.busy = session.id;
     cx.notify();
     try {
+      // Let Herdr create the space or tab with its name and folder, rather
+      // than creating it from an hc label and renaming it after it appears.
+      // A labelled terminal's space takes the app's folder and keeps that
+      // name if the rename misses the window, so continued tasks showed up
+      // under the wrong space.
       const space = this.spaceFor(session.cwd);
-      const spaceId = space?.id ?? randomId("sp");
-      const tabId = randomId("tb");
-      const args = [
-        "run", "--bg", "--no-parent", "--keep",
-        "--label", `herdr.space=${spaceId}`,
-        "--label", `herdr.tab=${tabId}`,
-        "--cwd", session.cwd,
-        "--", "fish", "-lic", "exec $argv[2..]", "fish",
-        ...this.agentRun, "--resume", session.id,
-      ];
-      const result = await hc(args);
-      if (result.code !== 0) {
-        throw new Error((result.stderr || result.stdout || "").trim() || "hc run failed");
-      }
-      let shown = false;
-      for (let attempt = 0; attempt < 14 && !shown; attempt++) {
-        if (attempt) await cx.sleep(100);
-        shown = Boolean(spaces().find((item) => item.id === spaceId)
-          ?.tabs.some((tab) => tab.id === tabId));
-      }
-      if (shown) {
-        if (!space) {
-          const spaceName = projectLabel(session.cwd).split(" / ").pop() || "Session";
-          run("space.rename", { id: spaceId, name: spaceName.slice(0, 40) });
-        }
-        run("tab.rename", { id: tabId, name: (session.title || "Session").slice(0, 40) });
-        run("space.select", { id: spaceId });
-        run("tab.select", { id: tabId });
+      const argv = [...this.agentRun, "--resume", session.id];
+      const tabName = (session.title || "Session").slice(0, 40);
+      if (space) {
+        run("tab.new", { name: tabName, space: space.id, folder: session.cwd, argv });
+      } else {
+        const spaceName = projectLabel(session.cwd).split(" / ").pop() || "Session";
+        run("space.new", {
+          name: spaceName.slice(0, 40), tab: tabName, folder: session.cwd, argv,
+        });
       }
       this.close();
     } catch (error) {

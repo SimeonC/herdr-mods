@@ -104,13 +104,13 @@ badge, and anything touching quantizer work carries a **quantizer** badge.
   `empty`, `skill` and `quantizer` where they apply. The **Sub-chats N** toggle
   is kept in `shared("first-start.showAutomated")`.
 - **Continue** looks for a live agent in the same cwd (best effort, title
-  match preferred) and focuses its pane. Otherwise it starts a labelled core
-  terminal like the Agent bar:
-  `hc run --bg --no-parent --keep --label herdr.space=… --label herdr.tab=… --cwd <folder> -- fish -lic 'exec $argv[2..]' fish <agent> --resume <id>`,
-  in the space already holding that folder (`spaceFor`), or in a new space
-  named after it. It waits for Herdr to adopt the tab, renames the tab and
-  selects it, then closes the recap. `<agent>` comes from `knownAgents()`,
-  else `claude`.
+  match preferred) and focuses its pane. Otherwise it asks Herdr for a tab
+  running `<agent> --resume <id>` in the space already holding that folder
+  (`spaceFor`), or for a new space named after the folder (`space.new` with
+  `name`, `folder`, `tab` and `argv`; `tab.new` in an existing space). Herdr
+  owns the name and folder from creation, so a continued task cannot inherit
+  the app's folder as its space name. Then the recap closes. `<agent>` comes
+  from `knownAgents()`, else `claude`.
 - **Look around.** Git state is read per unique session worktree (`git status
   --porcelain`, branch, upstream ahead/behind, last commit). PRs are
   `gh search prs --author @me` and `--assignee @me`. Tickets are
@@ -153,9 +153,8 @@ badge, and anything touching quantizer work carries a **quantizer** badge.
   that happens to start that way can be toggled back.
 - `gh` and `duck-force` are optional. Missing auth or a down duck-force server
   appears as an error row, not a failed dialog.
-- Continue assumes `fish` and a Claude agent that accepts `--resume`. The agent
-  argv comes from `knownAgents()`; a different agent may need its own resume
-  flag.
+- Continue assumes a Claude agent that accepts `--resume`. The agent argv
+  comes from `knownAgents()`; a different agent may need its own resume flag.
 - Continue reuses the space already holding the session's folder; when none
   exists it creates a space named after the folder. A session resumed before
   this fix can still sit in the old active space.
