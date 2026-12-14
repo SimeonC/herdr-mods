@@ -105,6 +105,16 @@ export default class FirstStart extends View {
     if (this.background) {
       if (checking()) return;
       cx.spawn(async (cx) => { await this.boot(cx); });
+      cx.spawn(async (cx) => {
+        for (;;) {
+          const command = await nextCommand();
+          if (this.closed) break;
+          if (command === "workday" || command === "dayoff") {
+            await this.setToday(command, cx);
+          }
+          cx.notify();
+        }
+      });
       return;
     }
 
@@ -131,6 +141,9 @@ export default class FirstStart extends View {
         const command = await nextCommand();
         if (this.closed) break;
         if (command === "cancel") this.close();
+        else if (command === "workday" || command === "dayoff") {
+          await this.setToday(command, cx);
+        }
         cx.notify();
       }
     });
@@ -240,6 +253,7 @@ export default class FirstStart extends View {
     try {
       const data = await this.scan();
       this.data = data;
+      setShared("first-start.todayKind", data.todayKind ?? null);
       this.scanAt = data.at || Date.now();
       this.loading = false;
       await this.writeCache(data);
@@ -405,6 +419,7 @@ export default class FirstStart extends View {
     if (current === kind) return;
     this.todayBusy = true;
     this.todayKind = kind;
+    setShared("first-start.todayKind", kind);
     cx.notify();
     try {
       const path = configPath();
@@ -431,9 +446,19 @@ export default class FirstStart extends View {
         raw = await readTextFile(path).catch(() => null);
         await writeTextFile(path, text, raw);
       }
+      // writeTextFile reports failures, but confirm the date is really there
+      // so a stale snapshot cannot leave the buttons showing an unsaved state.
+      const saved = await readTextFile(path);
+      let check = null;
+      try { check = saved ? JSON.parse(saved) : null; } catch {}
+      const list = kind === "workday" ? check?.workdays : check?.extraHolidays;
+      if (!Array.isArray(list) || !list.includes(day)) {
+        throw new Error("The override did not persist to first-start.json");
+      }
       await this.refresh(cx, false);
     } catch (error) {
       this.todayKind = null;
+      setShared("first-start.todayKind", this.data?.todayKind ?? null);
       notify({
         title: "Could not save today's override",
         body: String(error?.message ?? error),

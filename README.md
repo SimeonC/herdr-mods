@@ -171,13 +171,14 @@ Automated skill runs and preview sessions are hidden behind a **Sub-chats**
 toggle, and large **Workday** / **Day off** buttons set today's classification.
 
 The auto-open is a zero-size `first-start-cache` block in the `tasks` layout; a
-layout without it still opens the dialog from the Agent bar's **Recap** button,
-⌘⇧R, the command palette, or
-`herdr-app do mod.open --name first-start`. Holidays are Japan's public holidays
-plus `extraHolidays`/`workdays` in `~/.config/herdr-app/first-start.json`; the
-**Workday** / **Day off** buttons write today's override and **Edit dates…**
-opens the file. See `first-start/RECIPE.md` for the grouping rules, the data
-sources and the cache/state files.
+layout without it still opens the dialog from ⌘⇧R, the command palette, or
+`herdr-app do mod.open --name first-start`. The Agent bar's **Workday** /
+**Day off** buttons write today's override (and need that block to reach the
+mod). Holidays are Japan's public holidays plus `extraHolidays`/`workdays` in
+`~/.config/herdr-app/first-start.json`; the recap's **Workday** / **Day off**
+cards write the same override and **Edit dates…** opens the file. See
+`first-start/RECIPE.md` for the grouping rules, the data sources and the
+cache/state files.
 
 ## Markdown review
 

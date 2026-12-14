@@ -583,6 +583,7 @@ export default class AgentBar extends View {
 
   render(cx) {
     const t = theme();
+    const todayKind = shared("first-start.todayKind");
     const w = win() ?? {};
     const focus = focused();
     const queue = this.queue?.byTerminal ?? new Map();
@@ -896,21 +897,43 @@ export default class AgentBar extends View {
       .child(svg("mods/agent-bar/markdown.svg").size(12).flex_none().text_color(t.muted))
       .child(div().text_size(10.5).text_color(t.muted).child("Markdown"));
 
-    const recapButton = own(h_flex())
-      .id("ab-recap")
+    const workdayActive = todayKind === "workday";
+    const workdayButton = own(h_flex())
+      .id("ab-workday")
       .h(24)
       .pl(6)
       .pr(8)
       .gap(4)
       .rounded(6)
-      .bg(t.raised)
+      .bg(workdayActive ? t.selected : t.raised)
       .items_center()
       .cursor_pointer()
       .hover((el) => el.bg(t.hover))
-      .tooltip("Welcome back: last weekday and weekend/holiday work")
-      .on_click(() => run("mod.open", { name: "first-start" }))
-      .child(svg("mods/agent-bar/clock.svg").size(12).flex_none().text_color(t.muted))
-      .child(div().text_size(10.5).text_color(t.muted).child("Recap"));
+      .tooltip("Mark today as a workday")
+      .on_click(() => run("first-start.workday"))
+      .child(svg("mods/agent-bar/workday.svg").size(12).flex_none()
+        .text_color(workdayActive ? t.foreground : t.muted))
+      .child(div().text_size(10.5)
+        .text_color(workdayActive ? t.foreground : t.muted).child("Workday"));
+
+    const dayoffActive = todayKind === "dayoff";
+    const dayoffButton = own(h_flex())
+      .id("ab-dayoff")
+      .h(24)
+      .pl(6)
+      .pr(8)
+      .gap(4)
+      .rounded(6)
+      .bg(dayoffActive ? t.done : `${t.done}1f`)
+      .items_center()
+      .cursor_pointer()
+      .hover((el) => el.bg(dayoffActive ? t.done : `${t.done}2e`))
+      .tooltip("Mark today as a day off")
+      .on_click(() => run("first-start.dayoff"))
+      .child(svg("mods/agent-bar/dayoff.svg").size(12).flex_none()
+        .text_color(dayoffActive ? t.solid_foreground : t.done))
+      .child(div().text_size(10.5)
+        .text_color(dayoffActive ? t.solid_foreground : t.done).child("Day off"));
 
     // The queue badge's hover card: CPU budget, then every task and the cores
     // it asks for, with waiting tasks in their queue order.
@@ -970,6 +993,8 @@ export default class AgentBar extends View {
       .child(newTask)
       .child(newClaude)
       .child(openTerminal)
+      .child(workdayButton)
+      .child(dayoffButton)
       .child(div().flex_1())
       .when(cleaningCount > 0, (el) => el.child(
         own(h_flex())
@@ -1033,7 +1058,6 @@ export default class AgentBar extends View {
             .child(svg("mods/agent-bar/queue.svg").size(12).flex_none().text_color(t.working)))
           .content(queueCard()),
       ))
-      .child(recapButton)
       .child(markdownButton)
       .child(iconButton("ab-flip", "swap-vertical", () => run("tasks-pane.toggleInvert"),
         withHint(inverted ? "Move the bar to the top" : "Move the bar to the bottom", invertHint)))

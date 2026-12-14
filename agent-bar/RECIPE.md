@@ -17,11 +17,11 @@ One bar, top to bottom:
 - **Header, 34px.** A solid **New Task** button (⌘T) that opens `new-task`; a
   **New Claude Session** button (⌘⇧T) that opens a Claude tab in the focused
   folder, in the space already showing it; an **Open Terminal in &lt;folder&gt;**
-  button (⌘N) that runs `space.new` in the focused terminal's folder; then,
-  right-aligned, `Cleaning N…` or `N to clean`
+  button (⌘N) that runs `space.new` in the focused terminal's folder;
+  **Workday** and **Day off** buttons (write today's `first-start` override;
+  Day off is green); then, right-aligned, `Cleaning N…` or `N to clean`
   (opens `branch-cleanup`), `N needs you` (blocked agents), agent and terminal
-  counts, a **Recap** button (opens the `first-start` welcome-back dialog), a
-  **Markdown** button (opens the Markdown review for the focused tab),
+  counts, a **Markdown** button (opens the Markdown review for the focused tab),
   then five icon buttons: swap-vertical (moves the bar to the other edge,
   ⌘⇧I), collapse (hides the bar, ⌘⇧F), Files (toggles the right-hand panel),
   Commands (command palette), plus (Herdr's new-tab menu).
@@ -85,8 +85,8 @@ One bar, top to bottom:
 `nextCommand`, `appHome`, `readTextFile`, `writeTextFile`, `hc`). Commands:
 `pane.focus`, `terminal.peek`, `space.new`, `tab.rename`,
 `layout.show`/`layout.hide`/`layout.select`, `app.palette`,
-`mod.open` (`branch-cleanup`, `new-task`, `new-menu`, `markdown-preview`,
-`first-start`),
+`mod.open` (`branch-cleanup`, `new-task`, `new-menu`, `markdown-preview`),
+`run("first-start.workday")` / `run("first-start.dayoff")`,
 `markdown-preview.toggle`, `overlay` via the app.
 Programs: `hc run`, `lsof -nP -iTCP -sTCP:LISTEN -F pcn`, `ps -axo pid=,ppid=`,
 `open <url>`.
