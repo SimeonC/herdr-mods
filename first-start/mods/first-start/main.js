@@ -106,6 +106,10 @@ export default class FirstStart extends View {
       if (checking()) return;
       cx.spawn(async (cx) => { await this.boot(cx); });
       cx.spawn(async (cx) => {
+        const cache = await this.readCache();
+        if (cache?.todayKind) setShared("first-start.todayKind", cache.todayKind);
+      });
+      cx.spawn(async (cx) => {
         for (;;) {
           const command = await nextCommand();
           if (this.closed) break;
