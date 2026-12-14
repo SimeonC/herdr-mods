@@ -34,6 +34,7 @@ const USAGE = `hsys - systems of hidden Herdr terminals
   hsys ls [--json]                  systems, their state and terminals
   hsys start <name>                 run a stored chain (systems.json) in a hidden runner
   hsys stop <name>                  stop every terminal of a system, newest first
+  hsys restart <name> [--step id]   stop and start a system, or just one step
   hsys toggle <name>                start it if stopped, else stop it
   hsys run <system> [--step id] [--cwd dir] [--agent] -- <cmd...>
                                     start one hidden terminal in a system (agents: mode 2)
@@ -335,15 +336,14 @@ async function cmdLs(argv) {
 
 // ---------------------------------------------------------------- start / chain
 
-async function cmdStart(name) {
+async function startSystem(name) {
   if (!name) die("usage: hsys start <name>");
   const config = loadConfig();
   if (!config[name]) die(`no stored system "${name}" in ${CONFIG}`);
   const steps = stepsOf(name, config[name]);
   const current = (await systems()).find((s) => s.name === name);
   if (current && (current.state === "starting" || current.state === "running")) {
-    console.log(`${name} is already ${stateLine(current)}`);
-    return;
+    return { already: true, state: stateLine(current), steps: steps.length };
   }
   // Clear what a failed or partial run left: the old runner and any finished steps.
   for (const t of await systemTerminals({ name, all: true })) await stopTerminal(t);
@@ -360,7 +360,13 @@ async function cmdStart(name) {
     die(`could not start the runner: ${(r.stderr || r.stdout).trim()}`);
   }
   updateState(name, { runner: r.json.address });
-  console.log(`${name}: starting ${steps.length} step${steps.length === 1 ? "" : "s"} in runner ${r.json.address}`);
+  return { already: false, steps: steps.length, runner: r.json.address };
+}
+
+async function cmdStart(name) {
+  const r = await startSystem(name);
+  if (r.already) console.log(`${name} is already ${r.state}`);
+  else console.log(`${name}: starting ${r.steps} step${r.steps === 1 ? "" : "s"} in runner ${r.runner}`);
 }
 
 function describeReady(ready) {
@@ -496,24 +502,145 @@ async function cmdChain(name) {
 
 // ---------------------------------------------------------------- stop / toggle
 
-async function cmdStop(name) {
-  if (!name) die("usage: hsys stop <name>");
+// Stop every terminal of a system, runner first, then steps newest first.
+// Returns the terminals that were live, so callers can report what changed.
+async function stopSystem(name) {
   const terms = await systemTerminals({ name, all: true });
   if (!terms.length) {
     updateState(name, null);
-    console.log(`${name} is not running`);
-    return;
+    return [];
   }
   updateState(name, { state: "stopping" });
   // The runner first, so it starts nothing more; then the steps, newest first.
   const ordered = [...terms.filter(isRunner), ...terms.filter((t) => !isRunner(t)).reverse()];
+  const stopped = [];
   for (const t of ordered) {
     const what = isRunner(t) ? "runner" : t.labels[L.step] ?? t.address;
     await stopTerminal(t);
-    if (t.state === "live") console.log(`stopped ${what} (${t.address})`);
+    if (t.state === "live") stopped.push({ what, address: t.address });
   }
   updateState(name, null);
+  return stopped;
+}
+
+async function cmdStop(name) {
+  if (!name) die("usage: hsys stop <name>");
+  const stopped = await stopSystem(name);
+  if (!stopped.length) {
+    console.log(`${name} is not running`);
+    return;
+  }
+  for (const s of stopped) console.log(`stopped ${s.what} (${s.address})`);
   console.log(`${name} stopped`);
+}
+
+// A parent address is only usable if hc still knows it; a dead one is dropped.
+async function existingParent(address) {
+  if (!address) return null;
+  const g = await hc(["get", address]);
+  return g.json?.address ? address : null;
+}
+
+// Restart a whole system, or one step in it. Stored systems stop and run their
+// chain again from the top. An ad-hoc system is captured from its terminals'
+// labels, stopped, then started again with the same commands.
+async function cmdRestart(argv) {
+  let name = null, step = null, json = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--json") json = true;
+    else if (a === "--step") {
+      step = argv[++i] ?? null;
+      if (!step) die("--step needs a step id");
+    } else if (a.startsWith("--")) die(`unknown option ${a}`);
+    else if (!name) name = a;
+    else die(`unexpected argument ${a}`);
+  }
+  if (!name) die("usage: hsys restart <name> [--step <id>] [--json]");
+  const config = loadConfig();
+  const stored = config[name] ?? null;
+  // Finished terminals count too: a one-shot step is still part of the stack.
+  const terms = (await systemTerminals({ name, all: true })).filter((t) => !isRunner(t));
+  const caller = process.env.HC_TERMINAL_ID || null;
+
+  if (step) {
+    const st = stored ? (readState()[name] ?? {}) : {};
+    if (st.state === "starting" || st.state === "stopping") {
+      die(`"${name}" is ${st.state}; restart the whole system instead`);
+    }
+    const matches = terms.filter((t) => t.labels?.[L.step] === step);
+    const term = matches.find((t) => t.state === "live")
+      ?? matches.sort((a, b) => (b.created_ms ?? 0) - (a.created_ms ?? 0))[0]
+      ?? null;
+    const def = stored ? (stepsOf(name, stored).find((s) => s.id === step) ?? null) : null;
+    if (!term && !def) die(`"${name}" has no step "${step}" running or stored`);
+    const cmd = term?.labels?.[L.cmd] ?? def?.cmd ?? null;
+    if (!cmd) die(`"${name}" step "${step}" has no command to restart`);
+    const cwd = term?.labels?.[L.cwd] ? expand(term.labels[L.cwd]) : (def?.cwd ?? HOME);
+    const agent = term ? Boolean(term.labels?.[L.agent]) : Boolean(def?.agent);
+    const parent = caller || (await existingParent(term?.parent));
+    if (term) await stopTerminal(term);
+    const address = await startTerminal(name, { id: step, cmd, cwd, agent, parent })
+      .catch((e) => die(`${name}/${step}: ${e.message}`));
+    // A stored step's ready check tells the caller whether the restart worked.
+    if (def?.ready) {
+      try { await waitReady(def, address); }
+      catch (e) { die(`${name}/${step}: ${e.message}`); }
+    }
+    // A step that failed the chain is healthy again; earlier steps are still up.
+    if (st.state === "failed" && String(st.failed ?? "").startsWith(`${step}:`)) {
+      updateState(name, { state: "running", failed: null, waiting: [], runner: null, running_ms: Date.now() });
+    }
+    if (json) console.log(JSON.stringify({ system: name, step, address, cmd, cwd: compact(cwd) }));
+    else console.log(`${address}  ${name}/${step}: ${cmd}  (${compact(cwd)})`);
+    return;
+  }
+
+  if (stored) {
+    await stopSystem(name);
+    const r = await startSystem(name);
+    if (json) console.log(JSON.stringify({ system: name, restart: "chain", steps: r.steps, runner: r.runner ?? null }));
+    else if (r.already) console.log(`${name} is already ${r.state}`);
+    else console.log(`${name}: restarted ${r.steps} step${r.steps === 1 ? "" : "s"} in runner ${r.runner}`);
+    return;
+  }
+
+  if (!terms.length) die(`"${name}" is not running and is not stored`);
+  // One terminal per step id: a live one wins, else the newest, in start order.
+  const newest = new Map();
+  const rank = (t) => (t.state === "live" ? 1 : 0);
+  for (const t of terms) {
+    const id = t.labels?.[L.step] ?? t.address;
+    const prev = newest.get(id);
+    if (!prev || rank(t) > rank(prev)
+      || (rank(t) === rank(prev) && (t.created_ms ?? 0) >= (prev.created_ms ?? 0))) newest.set(id, t);
+  }
+  const steps = [...newest.values()]
+    .sort((a, b) => (a.created_ms ?? 0) - (b.created_ms ?? 0))
+    .map((t) => ({
+      id: t.labels?.[L.step] ?? t.address,
+      cmd: t.labels?.[L.cmd] ?? (t.argv ?? []).join(" "),
+      cwd: t.labels?.[L.cwd] ? expand(t.labels[L.cwd]) : (t.cwd || HOME),
+      agent: Boolean(t.labels?.[L.agent]),
+      parent: caller || t.parent || null,
+    }))
+    .filter((s) => s.cmd);
+  if (!steps.length) die(`"${name}" has no command to restart`);
+  // Validate parents before stopping anything, so a dead one cannot lose a step.
+  for (const s of steps) s.parent = await existingParent(s.parent);
+  await stopSystem(name);
+  const started = [];
+  try {
+    for (const s of steps) {
+      const address = await startTerminal(name, s);
+      started.push({ id: s.id, address, cmd: s.cmd });
+    }
+  } catch (e) {
+    updateState(name, { state: "failed", failed: String(e.message ?? e) });
+    die(`${name}: ${e.message}`);
+  }
+  if (json) console.log(JSON.stringify({ system: name, restart: "ad-hoc", steps: started }));
+  else for (const s of started) console.log(`${s.address}  ${name}/${s.id}: ${s.cmd}`);
 }
 
 async function cmdToggle(name) {
@@ -597,6 +724,7 @@ async function main() {
     case "ls": return cmdLs(argv);
     case "start": return cmdStart(argv[0]);
     case "stop": return cmdStop(argv[0]);
+    case "restart": return cmdRestart(argv);
     case "toggle": return cmdToggle(argv[0]);
     case "run": return cmdRun(argv);
     case "save": return cmdSave(argv);

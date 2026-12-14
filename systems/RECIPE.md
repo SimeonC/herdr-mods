@@ -16,10 +16,11 @@ A system is either:
 The agent bar's right column has two tabs above its scroll area:
 
 - **Systems `running/total`**: one card per system, both stored and ad hoc. Each
-  card has its name, a state pill and a Start/Stop button. An ad-hoc system also
-  gets a Save button. Below that are the system's terminals, one row each with
-  the step id, status and ports. Clicking a row peeks the terminal. While a chain
-  is starting, or after it fails, the runner's row is shown too.
+  card has its name, a state pill and Start/Stop, plus Restart while it is
+  running. An ad-hoc system also gets a Save button. Below that are the system's
+  terminals, one row each with the step id, status and ports, and a row of
+  `↻ <step>` chips that re-run just that step. Clicking a terminal row peeks it.
+  While a chain is starting, or after it fails, the runner's row is shown too.
 - **Terminals `n`**: every other non-agent terminal, as before. System terminals
   are left out.
 
@@ -66,6 +67,19 @@ only reads files and runs `hsys`.
   order. For each step it sends `hc interrupt` and waits up to 10 s for an
   effect, then `hc kill` if the step is still live, then `hc rm`. Agent steps
   skip the interrupt.
+- **`hsys restart <name> [--step <id>]`** stops and starts a system again.
+  - Whole system: a stored chain is stopped and run from the top, including its
+    one-shots. An ad-hoc system is captured from its terminals' labels, stopped,
+    then started again with the same commands; stopping it without restart still
+    removes it, since ad-hoc systems live only in their terminals.
+  - `--step`: only that step is stopped and re-run in place, so its dependencies
+    and later steps are untouched. A stored step's ready check is awaited, and
+    its failure is the command's failure. A step that failed the chain clears
+    the failure when it comes back.
+  - Restarting a stopped stored system starts it. Restarting a stopped step
+    starts just that step.
+  - A restarted terminal's parent is the calling terminal when an agent runs it
+    (so its exit note comes back there), else the terminal's original parent.
 - **`hsys run <system> [--step id] [--cwd dir] [--agent] -- <cmd…>`** starts one
   labelled terminal. Its parent is the calling terminal
   (`HC_TERMINAL_ID`), and it is started with `--outlive-parent`, so the agent
@@ -126,4 +140,6 @@ in `~`.
 - `hsys run demo -- python3 -m http.server 8765` from an agent groups the
   terminal under `demo · ad hoc`. Save writes a chain, and Stop then Start
   recreate it.
+- `hsys restart demo` replaces every ad-hoc terminal with a fresh one, and
+  `hsys restart <name> --step <id>` replaces only that step's terminal.
 - `hsys run x --agent -- <agent>` gets a visible tab.

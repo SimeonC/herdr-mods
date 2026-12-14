@@ -1138,6 +1138,7 @@ export default class AgentBar extends View {
       const busy = this.sysBusy.get(sys.name) ?? null;
       const status = busy ?? sys.status;
       const [text, color] = busy === "saving" ? ["saving…", t.working]
+        : busy === "restarting" ? ["restarting…", t.working]
         : status === "starting" ? [
           `starting ${sys.ready}/${sys.total ?? sys.steps ?? "?"}${sys.waiting.length ? ` · ${sys.waiting.join(", ")}` : ""}`,
           t.working]
@@ -1154,7 +1155,12 @@ export default class AgentBar extends View {
       const tip = sys.defined
         ? `${sys.name}: ${sys.steps ?? "?"} step${sys.steps === 1 ? "" : "s"} in systems.json`
         : `${sys.name}: started by an agent (ad hoc). Save stores it as a chain.`;
-      return v_flex()
+      const canSave = !sys.defined && !busy;
+      const canRestart = !busy && live;
+      const canToggle = !busy && (sys.defined || live);
+      // Build the card and append its rows with `.child`: children added after a
+      // `.when` chain are dropped, so `.children` cannot follow the action row.
+      let card = v_flex()
         .id(`ab-sys-${sys.name}`)
         .flex_none()
         .p(5)
@@ -1175,17 +1181,42 @@ export default class AgentBar extends View {
             .child(div().flex_1().min_w(0).truncate().line_height(1.4).text_size(11.5).font_medium()
               .text_color(live ? t.foreground : t.muted)
               .child(sys.defined ? sys.name : `${sys.name} · ad hoc`))
-            .child(pill(text, color))
-            .when(!sys.defined && !busy && sys.members.length > 0, (el) => el.child(
-              sysButton(`ab-sys-save-${sys.name}`, "Save", "Store these terminals in systems.json as a chain",
-                (cx) => this.hsys(cx, sys.name, "saving", ["save", sys.name]), false)))
-            .when(!busy && (sys.defined || live), (el) => el.child(
-              sysButton(`ab-sys-toggle-${sys.name}`, live ? "Stop" : "Start",
-                live ? "Stop every terminal in this system, newest first" : "Run this system's chain in a hidden runner",
-                (cx) => this.hsys(cx, sys.name, live ? "stopping" : "starting", [live ? "stop" : "start", sys.name]),
-                !live))),
-        )
-        .children(rows);
+            .child(pill(text, color)),
+        );
+      // Actions on their own row: three text buttons do not fit beside the name.
+      if (canSave || canRestart || canToggle) {
+        let actions = h_flex().gap(4).items_center().justify_end();
+        if (canSave) actions = actions.child(
+          sysButton(`ab-sys-save-${sys.name}`, "Save", "Store these terminals in systems.json as a chain",
+            (cx) => this.hsys(cx, sys.name, "saving", ["save", sys.name]), false));
+        if (canRestart) actions = actions.child(
+          sysButton(`ab-sys-restart-${sys.name}`, "Restart", "Stop every terminal, then start this system again",
+            (cx) => this.hsys(cx, sys.name, "restarting", ["restart", sys.name]), false));
+        if (canToggle) actions = actions.child(
+          sysButton(`ab-sys-toggle-${sys.name}`, live ? "Stop" : "Start",
+            live ? "Stop every terminal in this system, newest first" : "Run this system's chain in a hidden runner",
+            (cx) => this.hsys(cx, sys.name, live ? "stopping" : "starting", [live ? "stop" : "start", sys.name]),
+            !live));
+        card = card.child(actions);
+      }
+      // One restart chip per step, so a single locked-up process can be re-run.
+      if (!busy) {
+        let chips = h_flex().gap(4).flex_wrap();
+        let any = false;
+        for (const m of sys.members) {
+          const stepId = m.labels?.["herdr.system.step"] ?? null;
+          if (!stepId) continue;
+          any = true;
+          chips = chips.child(sysButton(
+            `ab-sys-step-${sys.name}-${stepId}`, `↻ ${stepId}`,
+            `Restart ${sys.name}/${stepId} only`,
+            (cx) => this.hsys(cx, sys.name, "restarting", ["restart", sys.name, "--step", stepId]),
+            false));
+        }
+        if (any) card = card.child(chips);
+      }
+      for (const row of rows) card = card.child(row);
+      return card;
     };
 
     return v_flex()

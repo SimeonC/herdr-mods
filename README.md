@@ -128,7 +128,9 @@ normal status glyph. This ships with the `agent-bar` mod, so a plain
 A system is a named group of hidden terminals, such as a server, a one-shot
 update and a worker loop, that one Start/Stop controls. The terminals get no
 tab. They show only under the agent bar's **Systems** tab, which sits beside
-**Terminals** at the top of the right column.
+**Terminals** at the top of the right column. A running system has a **Restart**
+button, and each step row has a restart icon that re-runs only that step, for
+when one process locks up.
 
 - **Stored**: a chain of steps in `~/.config/herdr-app/systems.json`. Each step
   has a `cmd`, a `cwd` and a ready check (`port`, `url`, `output` or `exit`).
@@ -144,6 +146,8 @@ own `systems.json`.
 hsys ls                    # systems, state, terminals and ports
 hsys start duck-force      # run a stored chain in a hidden runner
 hsys stop duck-force       # interrupt, kill and remove, newest first
+hsys restart duck-force    # stop and start the whole stack again
+hsys restart duck-force --step server   # re-run one locked-up step only
 hsys run demo -- python3 -m http.server 8765
 hsys save demo
 ```
