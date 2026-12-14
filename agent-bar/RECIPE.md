@@ -45,7 +45,9 @@ One bar, top to bottom:
   `herdr.system` are left out of Terminals. Systems shows them as one card per
   system, with a state pill, Start/Stop, Restart while running and, for an
   ad-hoc system, Save; each member row carries its own `↻` to restart that step.
-  All of these run `$HERDR_APP_HOME/bin/hsys`. See `systems/RECIPE.md`.
+  A stopped stored system also gets a red delete button and Rename on the left,
+  with Start on the right. All of these run `$HERDR_APP_HOME/bin/hsys`. See
+  `systems/RECIPE.md`.
 
 ## How it behaves
 

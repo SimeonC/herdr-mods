@@ -2,7 +2,7 @@
 // other live terminal in a compact column on the right, each scrolling alone.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle, HoverCard } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle, HoverCard, InputState, Input } from "gpui-base";
 import {
   agents, terminals, panes, spaces, run, theme, openOverlay, setAgentOrder,
   keys, window as win, exec, notify, checking, layout, shared, focused,
@@ -379,6 +379,10 @@ export default class AgentBar extends View {
     this.sysConfig = {};         // systems.json
     this.sysState = {};          // systems-state.json, written by hsys
     this.sysBusy = new Map();    // system name -> "starting" | "stopping" | "saving" while hsys runs
+    this.sysRenaming = null;     // the stopped system whose name is being edited
+    this.sysRenameInput = null;  // InputState for that name
+    this.sysConfirmDelete = null; // the stopped system awaiting a second click on Delete
+    this.sysDangerHover = null;  // id of the red button under the pointer
     this.sysScroll = ScrollHandle.new();
     this.scanning = false;
     this.scroll = ScrollHandle.new();     // the card area's width, for the grid
@@ -490,7 +494,7 @@ export default class AgentBar extends View {
 
   // Run hsys from this app's home (the dev window uses its own systems.json),
   // then rescan so the column shows the result.
-  hsys(cx, name, busy, args) {
+  hsys(cx, name, busy, args, done) {
     if (this.sysBusy.has(name)) return;
     this.sysBusy.set(name, busy);
     cx.notify();
@@ -514,7 +518,48 @@ export default class AgentBar extends View {
       }
       this.scan(cx);
       cx.notify();
+      done?.(r.code === 0);
     });
+  }
+
+  // Rename and delete edit systems.json, so they only apply to a stored system
+  // that is stopped: its terminals carry the old name in their labels.
+  startSysRename(name, cx) {
+    this.sysConfirmDelete = null;
+    this.sysRenameInput?.release();
+    this.sysRenaming = name;
+    const input = InputState.new({ value: name, placeholder: "system name" });
+    input.on("submit", (_e, cx) => this.commitSysRename(cx));
+    this.sysRenameInput = input;
+    cx.notify();
+    input.focus();
+  }
+
+  commitSysRename(cx) {
+    const from = this.sysRenaming;
+    const input = this.sysRenameInput;
+    if (!from || !input) return;
+    const to = input.value().trim();
+    if (!to || to === from) {
+      this.cancelSysRename(cx);
+      return;
+    }
+    this.hsys(cx, from, "renaming", ["rename", from, to], (ok) => {
+      if (ok) this.cancelSysRename(cx);
+      else input.focus();
+    });
+  }
+
+  cancelSysRename(cx) {
+    this.sysRenameInput?.release();
+    this.sysRenameInput = null;
+    this.sysRenaming = null;
+    cx.notify();
+  }
+
+  deleteSys(name, cx) {
+    this.sysConfirmDelete = null;
+    this.hsys(cx, name, "deleting", ["delete", name]);
   }
 
   // Record this terminal's tab for the preview, then let its controller open or
@@ -698,6 +743,37 @@ export default class AgentBar extends View {
       .tooltip(tip)
       .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
       .child(label);
+
+    // The same control, but red: used for delete, and for the click that confirms it.
+    // The hovered state is kept on the view because an svg does not take the
+    // colour a `hover` style gives its parent; its icon is tinted explicitly.
+    const sysDangerButton = (id, label, tip, onClick, iconPath = null) => {
+      const hot = this.sysDangerHover === id;
+      const el = own(div())
+        .id(id)
+        .flex_none()
+        .px(6)
+        .h(18)
+        .gap(3)
+        .rounded(4)
+        .flex()
+        .items_center()
+        .bg(hot ? t.blocked : `${t.blocked}26`)
+        .text_size(10)
+        .font_medium()
+        .text_color(hot ? t.solid_foreground : t.blocked)
+        .cursor_pointer()
+        .on_hover((hovered, cx) => {
+          if (hovered === (this.sysDangerHover === id)) return;
+          this.sysDangerHover = hovered ? id : null;
+          cx.notify();
+        })
+        .tooltip(tip)
+        .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); });
+      return iconPath
+        ? el.child(svg(iconPath).size(11).flex_none().text_color(hot ? t.solid_foreground : t.blocked)).child(label)
+        : el.child(label);
+    };
 
     // Ports in a fixed two-column grid: a short one keeps its half, a long one
     // truncates rather than pushing the grid around.
@@ -1144,6 +1220,8 @@ export default class AgentBar extends View {
       const status = busy ?? sys.status;
       const [text, color] = busy === "saving" ? ["saving…", t.working]
         : busy === "restarting" ? ["restarting…", t.working]
+        : busy === "renaming" ? ["renaming…", t.working]
+        : busy === "deleting" ? ["deleting…", t.working]
         : status === "starting" ? [
           `starting ${sys.ready}/${sys.total ?? sys.steps ?? "?"}${sys.waiting.length ? ` · ${sys.waiting.join(", ")}` : ""}`,
           t.working]
@@ -1173,6 +1251,11 @@ export default class AgentBar extends View {
       const canSave = !sys.defined && !busy;
       const canRestart = !busy && live;
       const canToggle = !busy && (sys.defined || live);
+      // Rename and Delete only make sense for a stored, stopped system: they
+      // edit systems.json, and a live step's labels still carry the old name.
+      const canManage = status === "stopped" && !busy && sys.defined;
+      const renaming = canManage && this.sysRenaming === sys.name && Boolean(this.sysRenameInput);
+      const confirming = canManage && this.sysConfirmDelete === sys.name;
       // Build the card and append its rows with `.child`: children added after a
       // `.when` chain are dropped, so `.children` cannot follow the action row.
       let card = v_flex()
@@ -1193,20 +1276,54 @@ export default class AgentBar extends View {
               (el) => el.child(div().size(8).flex_none().rounded(4)
                 .when(live, (d) => d.bg(color))
                 .when(!live, (d) => d.border(1.5).border_color(t.idle ?? t.dim))))
-            .child(div().flex_1().min_w(0).truncate().line_height(1.4).text_size(11.5).font_medium()
-              .text_color(live ? t.foreground : t.muted)
-              .child(sys.defined ? sys.name : `${sys.name} · ad hoc`))
+            .child(renaming
+              ? Input.new(this.sysRenameInput)
+                .flex_1()
+                .min_w(0)
+                .h(18)
+                .text_size(11.5)
+                .text_color(t.foreground)
+                .on_key_down((e, cx) => { if (e.key === "escape") this.cancelSysRename(cx); })
+              : div().flex_1().min_w(0).truncate().line_height(1.4).text_size(11.5).font_medium()
+                .text_color(live ? t.foreground : t.muted)
+                .child(sys.defined ? sys.name : `${sys.name} · ad hoc`))
             .child(pill(text, color)),
         );
-      // Actions on their own row: three text buttons do not fit beside the name.
-      if (canSave || canRestart || canToggle) {
-        let actions = h_flex().gap(4).items_center().justify_end();
-        if (canSave) actions = actions.child(
+      // Actions on their own row: Delete and Rename sit on the left, Start on
+      // the right, so the primary action is always in the same place.
+      if (renaming) {
+        card = card.child(
+          h_flex().gap(4).items_center()
+            .child(sysButton(`ab-sys-rename-save-${sys.name}`, "Rename", "Save the new name to systems.json",
+              (cx) => this.commitSysRename(cx), true))
+            .child(sysButton(`ab-sys-rename-cancel-${sys.name}`, "Cancel", "Keep the old name",
+              (cx) => this.cancelSysRename(cx), false)));
+      } else if (confirming) {
+        card = card.child(
+          h_flex().gap(4).items_center()
+            .child(div().min_w(0).truncate().text_size(9.5).text_color(t.dim)
+              .child(`Delete ${sys.name}?`))
+            .child(sysDangerButton(`ab-sys-delete-ok-${sys.name}`, "Delete",
+              "Remove this system from systems.json", (cx) => this.deleteSys(sys.name, cx)))
+            .child(sysButton(`ab-sys-delete-cancel-${sys.name}`, "Cancel", "Keep this system",
+              (cx) => { this.sysConfirmDelete = null; cx.notify(); }, false)));
+      } else if (canSave || canRestart || canToggle || canManage) {
+        let left = h_flex().gap(4).items_center();
+        if (canManage) {
+          left = left.child(
+            sysDangerButton(`ab-sys-delete-${sys.name}`, "delete", "Delete this stored system",
+              (cx) => { this.sysConfirmDelete = sys.name; cx.notify(); }, "mods/agent-bar/trash.svg"));
+          left = left.child(
+            sysButton(`ab-sys-rename-${sys.name}`, "Rename", "Rename this stored system",
+              (cx) => this.startSysRename(sys.name, cx), false));
+        }
+        if (canSave) left = left.child(
           sysButton(`ab-sys-save-${sys.name}`, "Save", "Store these terminals in systems.json as a chain",
             (cx) => this.hsys(cx, sys.name, "saving", ["save", sys.name]), false));
-        if (canRestart) actions = actions.child(
+        if (canRestart) left = left.child(
           sysButton(`ab-sys-restart-${sys.name}`, "Restart", "Stop every terminal, then start this system again",
             (cx) => this.hsys(cx, sys.name, "restarting", ["restart", sys.name]), false));
+        let actions = h_flex().w_full().gap(4).items_center().child(left).child(div().flex_1());
         if (canToggle) actions = actions.child(
           sysButton(`ab-sys-toggle-${sys.name}`, live ? "Stop" : "Start",
             live ? "Stop every terminal in this system, newest first" : "Run this system's chain in a hidden runner",

@@ -89,6 +89,10 @@ only reads files and runs `hsys`.
   chain, in start order: live ones, plus one-shots that exited 0. The ready checks
   are guessed: `{port}` from a port the terminal listens on, `{exit}` for a
   finished one-shot, else none. It prints what it wrote so you can edit it.
+- **`hsys rename <old> <new>`** and **`hsys delete <name>`** edit `systems.json`
+  for a stored system. Both refuse while the system still has terminals, since
+  those carry the old name in their labels. Rename keeps the system's place in
+  the file; delete also clears its `systems-state.json` entry.
 - **Agent steps** (`"agent": true` or `--agent`) get `herdr.space` and
   `herdr.tab` labels, so Herdr shows them as a tab named `<system> · <step>`.
   The space is the caller's, else the window's active space. The command runs

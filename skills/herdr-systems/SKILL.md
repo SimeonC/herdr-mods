@@ -59,6 +59,8 @@ hsys restart <system> [--step <id>]
 hsys save <system>      # store a live ad-hoc system in systems.json as a chain
 hsys start <system>     # run a stored chain in a hidden runner
 hsys toggle <system>    # start if stopped, else stop
+hsys rename <old> <new> # rename a stopped stored system in systems.json
+hsys delete <system>    # remove a stopped stored system from systems.json
 ```
 
 - Stop what you started when the task is done, unless the person wants it left

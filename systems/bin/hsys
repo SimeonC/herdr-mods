@@ -39,6 +39,8 @@ const USAGE = `hsys - systems of hidden Herdr terminals
   hsys run <system> [--step id] [--cwd dir] [--agent] -- <cmd...>
                                     start one hidden terminal in a system (agents: mode 2)
   hsys save <name> [--force]        write a live system's terminals to systems.json as a chain
+  hsys rename <old> <new>           rename a stopped stored system in systems.json
+  hsys delete <name>                remove a stopped stored system from systems.json
 
 Config: ${CONFIG}`;
 
@@ -716,6 +718,49 @@ async function cmdSave(argv) {
   console.log(JSON.stringify({ [name]: config[name] }, null, 2));
 }
 
+// ---------------------------------------------------------------- rename / delete
+
+const NAME_RE = /^[\w.-]+$/;
+
+// A stored system can only be renamed or deleted while it has no terminals:
+// its steps' labels carry the old name, and a live runner would start the
+// chain again under the old one.
+async function stoppedStored(name, verb) {
+  const config = loadConfig();
+  if (!config[name]) die(`no stored system "${name}" in ${CONFIG}`);
+  const terms = await systemTerminals({ name, all: true });
+  if (terms.length) die(`"${name}" still has terminals; stop it before ${verb}`);
+  return config;
+}
+
+async function cmdRename(argv) {
+  const [from, to] = argv.filter((a) => !a.startsWith("--"));
+  if (!from || !to) die("usage: hsys rename <old> <new>");
+  if (!NAME_RE.test(to)) die(`"${to}" is not a valid name: letters, digits, '.', '_' or '-'`);
+  if (from === to) return console.log(`${from} already has that name`);
+  const config = await stoppedStored(from, "renaming");
+  if (config[to]) die(`"${to}" is already stored in ${CONFIG}`);
+  // Rebuild in order so the renamed system keeps its place in the file.
+  const next = {};
+  for (const [key, value] of Object.entries(config)) next[key === from ? to : key] = value;
+  writeJsonAtomic(CONFIG, next);
+  const st = readState()[from];
+  if (st) {
+    updateState(to, st);
+    updateState(from, null);
+  }
+  console.log(`renamed ${from} to ${to} in ${CONFIG}`);
+}
+
+async function cmdDelete(name) {
+  if (!name) die("usage: hsys delete <name>");
+  const config = await stoppedStored(name, "deleting");
+  delete config[name];
+  writeJsonAtomic(CONFIG, config);
+  updateState(name, null);
+  console.log(`deleted ${name} from ${CONFIG}`);
+}
+
 // ---------------------------------------------------------------- main
 
 async function main() {
@@ -728,6 +773,8 @@ async function main() {
     case "toggle": return cmdToggle(argv[0]);
     case "run": return cmdRun(argv);
     case "save": return cmdSave(argv);
+    case "rename": return cmdRename(argv);
+    case "delete": return cmdDelete(argv[0]);
     case "_chain": return cmdChain(argv[0]);
     case undefined: case "-h": case "--help": case "help":
       console.log(USAGE);

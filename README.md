@@ -130,7 +130,8 @@ update and a worker loop, that one Start/Stop controls. The terminals get no
 tab. They show only under the agent bar's **Systems** tab, which sits beside
 **Terminals** at the top of the right column. A running system has a **Restart**
 button, and each step row has a restart icon that re-runs only that step, for
-when one process locks up.
+when one process locks up. A stopped stored system has **delete** and
+**Rename** buttons on the left, and **Start** on the right.
 
 - **Stored**: a chain of steps in `~/.config/herdr-app/systems.json`. Each step
   has a `cmd`, a `cwd` and a ready check (`port`, `url`, `output` or `exit`).
