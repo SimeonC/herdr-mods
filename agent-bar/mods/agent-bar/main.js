@@ -204,37 +204,48 @@ function parseQueue(raw) {
   return q;
 }
 
-// A circle badge that takes over the glyph while a session is waiting in the
-// queue, in the pending colour (`working`, the gold the heavy queue uses): a
-// filled circle with the waiting position in the background colour.
-function queueBadge(t, q) {
+// A circle badge for one waiting task, in the pending colour (`working`, the
+// gold the heavy queue uses): a filled circle with the waiting position in the
+// background colour.
+function queueBadge(t, position) {
   const color = t.working;
   return div().size(14).flex_none().rounded(7).bg(color)
     .flex().items_center().justify_center()
     .child(div().text_size(9).font_semibold().line_height(9).text_color(t.background)
-      .child(String(q.position)));
+      .child(String(position)));
 }
 
-function statusGlyph(t, status, q) {
-  // The badge always carries a number. An active entry has no position, and a
-  // waiting entry with no position has no number either: both fall through to
-  // the normal status glyph rather than a blank solid circle.
-  if (q && q.position != null) return queueBadge(t, q);
+function statusGlyph(t, status) {
   if (status === "working") return svg("mods/agent-bar/spinner.svg").size(13).flex_none().text_color(t.working).spin(900);
   if (status === "blocked") return div().size(8).flex_none().rounded(4).bg(t.blocked);
   if (status === "done") return div().size(8).flex_none().rounded(4).bg(t.done);
   return div().size(8).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
 }
 
-// The one-line queue state for a card/row tooltip, or "" when off-queue.
-function queueTooltip(q) {
-  if (!q) return "";
-  const cores = `${q.cores} core${q.cores === 1 ? "" : "s"}`;
-  return q.state === "active"
-    ? `\nQueue: running (${cores})`
-    : q.position != null
-      ? `\nQueue: waiting #${q.position} (${cores})`
-      : `\nQueue: waiting (${cores})`;
+// A card or row's queue glyphs: a running task keeps the normal status glyph,
+// then every waiting task shows its own position. Showing all of them (not just
+// the earliest) is what makes a lone "#4" on another card readable: #1-#3 are
+// visible on the card that owns them.
+function queueGlyphs(t, status, entries) {
+  const waiting = (entries ?? [])
+    .filter((e) => e.state === "waiting" && e.position != null)
+    .sort((a, b) => a.position - b.position);
+  const active = (entries ?? []).some((e) => e.state === "active");
+  return h_flex().gap(3).items_center()
+    .when(active || waiting.length === 0, (el) => el.child(statusGlyph(t, status)))
+    .children(waiting.map((e) => queueBadge(t, e.position)));
+}
+
+// The queue state for a card/row tooltip, or "" when off-queue.
+function queueTooltip(entries) {
+  if (!entries?.length) return "";
+  const parts = entries.map((e) => {
+    const cores = `${e.cores} core${e.cores === 1 ? "" : "s"}`;
+    return e.state === "active"
+      ? `running (${cores})`
+      : e.position != null ? `#${e.position} (${cores})` : `waiting (${cores})`;
+  });
+  return `\nQueue: ${parts.join(" · ")}`;
 }
 
 function portOf(addr) {
@@ -592,6 +603,21 @@ export default class AgentBar extends View {
     else run("mod.open", { name: "markdown-preview" });
   }
 
+  // Open Kaleidoscope's live changeset watch on this folder, the same URL the
+  // `kwatch` fish alias uses, so the app follows the agent's edits as they land.
+  async openKaleidoscope(path) {
+    if (!path) {
+      notify({ title: "Kaleidoscope", body: "No folder is focused.", level: "warning" });
+      return;
+    }
+    try {
+      const result = await exec("open", ["--background", `kaleidoscope://changeset?path=${path}`], { timeout: 10000 });
+      if (result.code !== 0) throw new Error((result.stderr || result.stdout || "").trim());
+    } catch (error) {
+      notify({ title: "Could not open Kaleidoscope", body: String(error?.message ?? error), level: "error" });
+    }
+  }
+
   // A port in the terminal column's fixed two-column grid: the label truncates
   // with an ellipsis, the ↗ still opens the URL.
   portCell(t, s) {
@@ -631,8 +657,8 @@ export default class AgentBar extends View {
     const todayKind = shared("first-start.todayKind");
     const w = win() ?? {};
     const focus = focused();
-    const queue = this.queue?.byTerminal ?? new Map();
     const qinfo = this.queue ?? emptyQueue();
+    const queueFor = (addr) => (addr ? qinfo.tasks.filter((e) => e.terminal === addr) : []);
     const all = agents();
     const terms = terminals();
     const paneMap = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p.pane]));
@@ -786,7 +812,7 @@ export default class AgentBar extends View {
     const terminalRow = (term, override = null, restart = null) => {
       const pane = paneMap.get(term.address) ?? null;
       const servers = attached.get(term.address) ?? [];
-      const q = queue.get(term.address) ?? null;
+      const entries = queueFor(term.address);
       const info = tabInfo.get(term.labels?.["herdr.tab"] ?? term.tab);
       const path = paneCwd.get(pane) ?? info?.space?.folder ?? term.labels?.["herdr.system.cwd"] ?? null;
       const folder = folderNameOf(path) ?? nameOf(term.address);
@@ -810,7 +836,7 @@ export default class AgentBar extends View {
         .bg(isFocused ? `${t.accent}2e` : t.surface)
         .cursor_pointer()
         .hover((el) => el.bg(isFocused ? `${t.accent}3d` : t.hover))
-        .tooltip(`${term.labels?.["herdr.system.cmd"] ? `${term.labels["herdr.system.cmd"]}\n` : ""}${path ?? folder}${link ? `\nunder ${nameOf(link)}` : ""}${term.status ? `\n${term.status}` : ""}${queueTooltip(q)}`)
+        .tooltip(`${term.labels?.["herdr.system.cmd"] ? `${term.labels["herdr.system.cmd"]}\n` : ""}${path ?? folder}${link ? `\nunder ${nameOf(link)}` : ""}${term.status ? `\n${term.status}` : ""}${queueTooltip(entries)}`)
         .on_click(() => pane
           ? run("pane.focus", { pane })
           : run("terminal.peek", { terminal: term.address }))
@@ -820,9 +846,9 @@ export default class AgentBar extends View {
         }))
         .child(
           h_flex().w_full().gap(5).items_center()
-            .when(Boolean(q), (el) => el.child(statusGlyph(t, term.status, q)))
-            .when(!q && Boolean(term.status), (el) => el.child(statusGlyph(t, term.status)))
-            .when(!q && !term.status, (el) => el.child(
+            .when(entries.length > 0, (el) => el.child(queueGlyphs(t, term.status, entries)))
+            .when(entries.length === 0 && Boolean(term.status), (el) => el.child(statusGlyph(t, term.status)))
+            .when(entries.length === 0 && !term.status, (el) => el.child(
               div().size(8).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim),
             ))
             .when(Boolean(pic), (el) => el.child(pic))
@@ -843,7 +869,7 @@ export default class AgentBar extends View {
 
     const card = (a) => {
       const name = nameOf(a.address);
-      const q = queue.get(a.address) ?? null;
+      const entries = queueFor(a.address);
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       const pic = icon(a.program, 15, t.foreground);
       const tab = a.tab_name && !/^\d+$/.test(a.tab_name) ? a.tab_name : null;
@@ -869,7 +895,7 @@ export default class AgentBar extends View {
         .bg(a.focused ? `${t.accent}2e` : t.surface)
         .cursor_pointer()
         .hover((el) => el.bg(a.focused ? `${t.accent}3d` : t.hover))
-        .tooltip(`${name}${project ? `\n${project}` : ""}\n${where}${machine ? ` · ${machine}` : ""}${link ? `\nunder ${nameOf(link)}` : ""}${queueTooltip(q)}`)
+        .tooltip(`${name}${project ? `\n${project}` : ""}\n${where}${machine ? ` · ${machine}` : ""}${link ? `\nunder ${nameOf(link)}` : ""}${queueTooltip(entries)}`)
         .on_click(() => run("pane.focus", { pane: a.pane }))
         .on_mouse_down("right", () => openOverlay({
           mod: "menu", kind: "popup", width: 200,
@@ -887,7 +913,7 @@ export default class AgentBar extends View {
         ))
         .child(
           h_flex().gap(6).items_center()
-            .child(statusGlyph(t, a.status, q))
+            .child(queueGlyphs(t, a.status, entries))
             .when(Boolean(pic), (el) => el.child(pic))
             .child(div().flex_1().min_w(0).truncate().line_height(1.4).text_size(12.5).font_medium()
               .text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(name))
@@ -994,6 +1020,20 @@ export default class AgentBar extends View {
       .on_click(() => void this.openMarkdownPreview(focus))
       .child(svg("mods/agent-bar/markdown.svg").size(12).flex_none().text_color(t.muted))
       .child(div().text_size(10.5).text_color(t.muted).child("Markdown"));
+
+    // Kaleidoscope's live diff of the focused folder; the icon is the app's own,
+    // so it stays full colour rather than taking the theme tint.
+    const kaleidoscopeButton = own(div())
+      .id("ab-kaleidoscope")
+      .size(24)
+      .rounded(6)
+      .bg(t.raised)
+      .flex().items_center().justify_center()
+      .cursor_pointer()
+      .hover((el) => el.bg(t.hover))
+      .tooltip(here ? `Watch ${here} in Kaleidoscope` : "Watch this folder in Kaleidoscope")
+      .on_click((_e, cx) => { cx.stop_propagation(); void this.openKaleidoscope(here); })
+      .child(image("mods/agent-bar/kaleidoscope.png").w(14).h(14).flex_none());
 
     const dayoff = todayKind === "dayoff";
     // Day off is green; status `done` is blue in themes like Herdr 98.
@@ -1139,6 +1179,7 @@ export default class AgentBar extends View {
       ))
       .child(dayButton)
       .child(markdownButton)
+      .child(kaleidoscopeButton)
       .child(iconButton("ab-flip", "swap-vertical", () => run("tasks-pane.toggleInvert"),
         withHint(inverted ? "Move the bar to the top" : "Move the bar to the bottom", invertHint)))
       .child(iconButton("ab-collapse", "collapse", () => run("tasks-pane.toggleCollapse"),

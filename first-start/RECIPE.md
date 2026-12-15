@@ -105,8 +105,10 @@ badge, and anything touching quantizer work carries a **quantizer** badge.
   is kept in `shared("first-start.showAutomated")`.
 - **Continue** looks for a live agent in the same cwd (best effort, title
   match preferred) and focuses its pane. Otherwise it asks Herdr for a tab
-  running `<agent> --resume <id>` in the space already holding that folder
-  (`spaceFor`), or for a new space named after the folder (`space.new` with
+  running `<agent> --resume <id>` in the space made for that checkout
+  (`spaceFor` matches the space's own folder, not any tab's cwd, so a workspace
+  space holding tabs from many checkouts is not reused), or for a new space
+  named after the folder (`space.new` with
   `name`, `folder`, `tab` and `argv`; `tab.new` in an existing space). Herdr
   owns the name and folder from creation, so a continued task cannot inherit
   the app's folder as its space name. Then the recap closes. `<agent>` comes

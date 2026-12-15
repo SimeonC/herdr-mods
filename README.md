@@ -118,10 +118,11 @@ the exact wrapped form to re-run. Inspect the queue with `hq status`. See
 (`hq --skip`, `HQ_SKIP=1`).
 
 The **agent bar** reads the queue state (`~/.heavy-queue/state.json`) and shows
-each in-queue session's state on its card: an outlined circle with the waiting
-position, or a filled circle while it holds cores. Off-queue cards keep their
-normal status glyph. This ships with the `agent-bar` mod, so a plain
-`./install.sh` is all it needs.
+each in-queue session's state on its card: a filled circle with every waiting
+position, and the normal spinner while it holds cores. A card with several
+queued commands therefore shows all their places, so a lone `#4` elsewhere reads
+as part of one queue. Off-queue cards keep their normal status glyph. This ships
+with the `agent-bar` mod, so a plain `./install.sh` is all it needs.
 
 ## Systems
 

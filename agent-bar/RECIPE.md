@@ -22,7 +22,9 @@ One bar, top to bottom:
   (opens `branch-cleanup`), `N needs you` (blocked agents), agent and terminal
   counts, a **Workday / Day off** button that swaps its label and icon with
   today's `first-start` setting and opens the recap (Day off is green), a
-  **Markdown** button (opens the Markdown review for the focused tab),
+  **Markdown** button (opens the Markdown review for the focused tab), a
+  **Kaleidoscope** icon button (opens `kaleidoscope://changeset?path=<folder>`
+  for the focused folder, the `kwatch` alias's URL),
   then five icon buttons: swap-vertical (moves the bar to the other edge,
   ⌘⇧I), collapse (hides the bar, ⌘⇧F), Files (toggles the right-hand panel),
   Commands (command palette), plus (Herdr's new-tab menu).
@@ -81,6 +83,10 @@ One bar, top to bottom:
   `markdown-preview.toggle`. That opens the review on this tab, or closes it if
   it is already showing there. Where the layout has no controller block it
   falls back to `mod.open`.
+- The **Kaleidoscope** button runs `open --background
+  "kaleidoscope://changeset?path=<focused cwd>"`, the same URL as the `kwatch`
+  fish alias. It is icon-only and keeps the app icon's colours (`image`, not
+  `svg`).
 
 ## Built from
 

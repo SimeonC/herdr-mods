@@ -294,14 +294,21 @@ export default class FirstStart extends View {
     return candidates[0];
   }
 
+  /// The space made for this checkout, if any. Match the space's own folder, not
+  /// every tab's cwd: a long-lived workspace space can hold tabs from many
+  /// checkouts, and a resumed session must not join it just because one old tab
+  /// happened to sit in the same folder. The deepest matching folder wins, so a
+  /// space for the checkout beats one for a folder above it.
   spaceFor(path) {
     const target = (path || "").replace(/\/+$/, "");
     if (!target) return null;
-    return spaces().find((space) => {
-      const tabs = new Set(space.tabs.map((tab) => tab.id));
-      return panes().some((pane) => tabs.has(pane.tab) && pane.cwd
-        && (pane.cwd === target || pane.cwd.startsWith(target + "/")));
-    });
+    let best = null;
+    for (const space of spaces()) {
+      const folder = (space.folder || "").replace(/\/+$/, "");
+      if (!folder || (target !== folder && !target.startsWith(folder + "/"))) continue;
+      if (!best || folder.length > best.folder.length) best = { space, folder };
+    }
+    return best?.space ?? null;
   }
 
   continueSession(session, cx) {
