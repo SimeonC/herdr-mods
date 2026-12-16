@@ -7,7 +7,7 @@ import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import {
   agents, appHome, checking, closeOverlay, exec, knownAgents, nextCommand,
   notify, openOverlay, panes, props, readTextFile, run, setShared, shared,
-  spaces, theme, writeTextFile,
+  spaces, terminals, theme, writeTextFile,
 } from "herdr";
 
 const CACHE_VERSION = 1;
@@ -22,6 +22,58 @@ const scriptPath = () => `${appHome()}/mods/first-start/recap.py`;
 const own = (el) =>
   el.on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_mouse_down("right", (_e, cx) => cx.stop_propagation());
+
+// Systems (the `hsys` CLI in the `systems` item): stored chains from
+// systems.json, plus any live label group, each with a derived state.
+const SYS = "herdr.system";
+const isRunner = (x) => x.labels?.["herdr.system.role"] === "runner";
+
+function parseJson(raw) {
+  try {
+    const data = JSON.parse(raw ?? "");
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch {
+    return {};
+  }
+}
+
+function systemGroups() {
+  const groups = new Map();
+  for (const term of terminals()) {
+    if (term.state !== "live") continue;
+    const name = term.labels?.[SYS];
+    if (!name) continue;
+    const list = groups.get(name) ?? [];
+    list.push(term);
+    groups.set(name, list);
+  }
+  for (const list of groups.values()) list.sort((a, b) => (a.created_ms ?? 0) - (b.created_ms ?? 0));
+  return groups;
+}
+
+function systemsOf(config, state, groups) {
+  const names = [...new Set([...Object.keys(config), ...groups.keys()])].sort();
+  return names.map((name) => {
+    const live = groups.get(name) ?? [];
+    const runner = live.find(isRunner) ?? null;
+    const members = live.filter((x) => !isRunner(x));
+    const st = state[name] ?? {};
+    let status = "stopped";
+    if (st.state === "stopping" && live.length) status = "stopping";
+    else if (st.state === "starting" && runner) status = "starting";
+    else if (st.state === "failed") status = "failed";
+    else if (members.length) status = "running";
+    return {
+      name, status, runner, members,
+      defined: Boolean(config[name]),
+      steps: Array.isArray(config[name]?.steps) ? config[name].steps.length : null,
+      ready: st.ready ?? 0,
+      total: st.total ?? null,
+      waiting: Array.isArray(st.waiting) ? st.waiting : [],
+      failed: st.failed ?? null,
+    };
+  });
+}
 
 function ago(ms) {
   if (!ms) return "";
@@ -95,6 +147,9 @@ export default class FirstStart extends View {
     this.todayBusy = false;
     this.agentRun = ["claude"];
     this.busy = "";
+    this.sysConfig = {};
+    this.sysState = {};
+    this.sysBusy = new Map();
     this.scroll = ScrollHandle.new();
     this.sideScroll = ScrollHandle.new();
 
@@ -158,6 +213,17 @@ export default class FirstStart extends View {
       await this.refresh(cx, !cache);
       cx.timer.every(5 * 60 * 1000, (cx) => {
         cx.spawn(async (cx) => { await this.refresh(cx, false); });
+      });
+    });
+    cx.spawn(async (cx) => {
+      await this.scanSystems();
+      cx.notify();
+    });
+    cx.timer.every(2000, (cx) => {
+      cx.spawn(async (cx) => {
+        if (this.closed) return;
+        await this.scanSystems();
+        cx.notify();
       });
     });
     cx.spawn(async (cx) => {
@@ -275,6 +341,70 @@ export default class FirstStart extends View {
   close() {
     this.closed = true;
     if (this.overlayId) closeOverlay(this.overlayId);
+  }
+
+  async scanSystems() {
+    try {
+      this.sysConfig = parseJson(await readTextFile(`${appHome()}/systems.json`));
+    } catch {
+      this.sysConfig = {};
+    }
+    try {
+      this.sysState = parseJson(await readTextFile(`${appHome()}/systems-state.json`));
+    } catch {
+      this.sysState = {};
+    }
+  }
+
+  systemList() {
+    return systemsOf(this.sysConfig ?? {}, this.sysState ?? {}, systemGroups());
+  }
+
+  toggleSystem(name, live, cx) {
+    if (this.sysBusy.has(name)) return;
+    const action = live ? "stop" : "start";
+    this.sysBusy.set(name, live ? "stopping" : "starting");
+    cx.notify();
+    const home = appHome();
+    cx.spawn(async (cx) => {
+      let r;
+      try {
+        r = await exec("env", [`HERDR_APP_HOME=${home}`, `${home}/bin/hsys`, action, name], { timeout: 300000 });
+      } catch (error) {
+        r = { code: 1, stdout: "", stderr: String(error?.message ?? error) };
+      }
+      this.sysBusy.delete(name);
+      if (r.code !== 0) {
+        notify({
+          title: `System ${name}`,
+          body: (r.stderr || r.stdout || "").trim() || `hsys ${action} failed`,
+          level: "error",
+        });
+      }
+      await this.scanSystems();
+      cx.notify();
+      if (r.code === 0 && action === "start") this.watchSystem(name, cx);
+    });
+  }
+
+  // hsys start returns as soon as the hidden runner is spawned. Watch progress
+  // so the row updates, and rescan the recap once the system is ready so
+  // errors such as an unreachable duck-force clear on their own.
+  watchSystem(name, cx) {
+    cx.spawn(async (cx) => {
+      for (let i = 0; i < 360 && !this.closed; i++) {
+        await cx.sleep(1000);
+        if (this.closed) return;
+        await this.scanSystems();
+        cx.notify();
+        const status = this.systemList().find((s) => s.name === name)?.status ?? "stopped";
+        if (status === "running") {
+          if (!this.closed) await this.refresh(cx, false);
+          return;
+        }
+        if (status === "failed" || (status === "stopped" && i >= 2)) return;
+      }
+    });
   }
 
   liveAgentFor(session) {
@@ -563,6 +693,8 @@ export default class FirstStart extends View {
     const running = this.runningWork(paneMap, allAgents, allPanes).filter((row) => !q
       || [row.title, row.place, row.cwd].join(" ").toLowerCase().includes(q));
     const dirty = (data?.projects ?? []).filter((project) => project.dirty > 0).length;
+    const systems = this.systemList().filter((sys) => !q || sys.name.toLowerCase().includes(q));
+    const sysRunning = systems.filter((sys) => sys.status !== "stopped").length;
 
     const badge = (text, color) =>
       div().flex_none().px(5).h(16).rounded(4).bg(`${color ?? t.dim}26`).text_size(9.5)
@@ -781,6 +913,50 @@ export default class FirstStart extends View {
             .child([row.place, row.cwd ? projectLabel(row.cwd) : null].filter(Boolean).join(" · "))),
       );
 
+    const systemRow = (sys) => {
+      const busy = this.sysBusy.get(sys.name) ?? null;
+      const status = busy ?? sys.status;
+      const live = sys.status !== "stopped";
+      const [text, color] = status === "starting"
+        ? [`starting ${sys.ready}/${sys.total ?? sys.steps ?? "?"}${sys.waiting.length ? ` · ${sys.waiting.join(", ")}` : ""}`, t.working]
+        : status === "stopping" ? ["stopping…", t.working]
+        : status === "failed" ? ["failed", t.blocked]
+        : status === "running" ? ["running", t.done]
+        : ["stopped", t.dim];
+      const working = status === "starting" || status === "stopping";
+      const canToggle = !busy && (sys.defined || live);
+      const steps = sys.defined
+        ? `${sys.steps ?? "?"} step${sys.steps === 1 ? "" : "s"}`
+        : "ad hoc";
+      const tip = sys.failed && status === "failed"
+        ? `${sys.name}: ${steps}\n${sys.failed}`
+        : `${sys.name}: ${steps}`;
+      return own(h_flex()).flex_none()
+        .id(`fs-system-${sys.name}`)
+        .mx(8).my(2).px(10).py(7).gap(8).rounded(7)
+        .bg(t.surface)
+        .border_1().border_color(status === "failed" ? `${t.blocked}80` : t.border)
+        .items_center()
+        .tooltip(tip)
+        .child(working
+          ? svg("mods/first-start/spinner.svg").size(12).flex_none().spin(900).text_color(t.working)
+          : div().size(8).flex_none().rounded(4).bg(live ? color : t.border))
+        .child(
+          v_flex().flex_1().min_w(0).gap(1)
+            .child(
+              h_flex().gap(6).items_center()
+                .child(div().truncate().text_size(11.5).font_medium()
+                  .text_color(live ? t.foreground : t.muted).child(sys.name))
+                .child(badge(text, color)),
+            )
+            .child(div().truncate().text_size(10).text_color(t.dim).child(steps)),
+        )
+        .when(canToggle, (el) => el.child(
+          textButton(`fs-system-toggle-${sys.name}`, live ? "Stop" : "Start",
+            (cx) => this.toggleSystem(sys.name, live, cx)),
+        ));
+    };
+
     const holidayText = group?.holidays?.length ? ` · ${group.holidays.join(", ")}` : "";
     const subtitle = this.error
       ? this.error
@@ -878,16 +1054,31 @@ export default class FirstStart extends View {
       ? v_flex().gap(4).pt(4)
         .child(sectionHeader("Where things stand",
           `${projects.length} checkouts · ${prs.length} PRs · ${tickets.length} tickets · ${running.length} running`))
-        .when(errors.length > 0, (el) => el.child(
-          div().mx(8).px(10).py(6).rounded(7).bg(`${t.blocked}1a`)
-            .text_size(10.5).text_color(t.blocked).child(errors.join("  ·  ")),
-        ))
+        .when(errors.length > 0, (el) => {
+          const duckForce = this.systemList().find((sys) => sys.name === "duck-force");
+          const offerDuck = errors.some((e) => /duck-force/i.test(String(e)))
+            && duckForce?.defined && duckForce.status === "stopped" && !this.sysBusy.has("duck-force");
+          return el.child(
+            h_flex().mx(8).px(10).py(6).gap(8).rounded(7).bg(`${t.blocked}1a`).items_center()
+              .child(div().flex_1().min_w(0).text_size(10.5).text_color(t.blocked)
+                .child(errors.join("  ·  ")))
+              .when(offerDuck, (inner) => inner.child(
+                textButton("fs-start-duck-force", "Start duck-force",
+                  (cx) => this.toggleSystem("duck-force", false, cx)),
+              )),
+          );
+        })
         .child(sectionHeader("Running now", `${running.length}`))
         .when(running.length === 0, (el) => el.child(
           div().px(16).pb(8).text_size(11).text_color(t.dim).child("Nothing live."),
         ))
         .children(running.slice(0, 8).map(runningRow))
         .child(moreRow(running.length - 8))
+        .child(sectionHeader("Systems", `${sysRunning}/${systems.length} running`))
+        .when(systems.length === 0, (el) => el.child(
+          div().px(16).pb(8).text_size(11).text_color(t.dim).child("None in systems.json."),
+        ))
+        .children(systems.map(systemRow))
         .child(sectionHeader("Tickets", `${tickets.length}`))
         .when(tickets.length === 0, (el) => el.child(
           div().px(16).pb(8).text_size(11).text_color(t.dim).child("None."),
