@@ -28,16 +28,22 @@ One bar, top to bottom:
   then five icon buttons: swap-vertical (moves the bar to the other edge,
   ⌘⇧I), collapse (hides the bar, ⌘⇧F), Files (toggles the right-hand panel),
   Commands (command palette), plus (Herdr's new-tab menu).
-- **Agent grid, left.** Cards are 232px wide on a fixed 26px row unit (a plain
-  card is two units; a card with a linked parent spans more), packed densely
-  into as many columns as fit, in its own vertical scroll area. A card is
-  rounded 9, has a 1px border (`accent` when focused), the status glyph and
-  agent name, the space/tab it lives in, the repo group it belongs to (derived
-  from the pane's cwd: the segment after `.worktrees/` or `Development/`), and
-  a link to its parent when it has one.
+- **Agent grid, left.** Cards are 232px wide and as tall as their content,
+  placed into the currently shortest column (leftmost on a tie) in its own
+  vertical scroll area. A card is rounded 9, has a 1px border (`accent` when
+  focused), the
+  status glyph and agent name, the space/tab it lives in, the repo group it
+  belongs to (derived from the pane's cwd: the segment after `.worktrees/` or
+  `Development/`), and a link to its parent when it has one. Sub-sessions an
+  agent started (terminals whose parent chain reaches it, without a pane of
+  their own) appear as smaller attached cards at the bottom of its card, in
+  tree order with a connector and depth indent; each shows its status, name,
+  any queue badges and its listening ports, and clicking it peeks at the
+  terminal (or focuses its pane).
 - **Terminal column, right.** A fixed 300px column with its own scroll. One row
-  per live terminal that is not an agent: status glyph, program icon and the
-  folder name (its pane's cwd, truncated with an ellipsis). Below that, any
+  per live terminal that is not an agent or an attached sub-session: status
+  glyph, program icon and the folder name (its pane's cwd, truncated with an
+  ellipsis). Below that, any
   listening TCP ports in a fixed two-column grid; each port label truncates with
   an ellipsis, clicking the port focuses its terminal, and the ↗ opens the URL.
   Rows follow space and tab order. At the top of the column, a segmented control
@@ -58,8 +64,10 @@ One bar, top to bottom:
   to map listening ports to terminals and to build the parent chain.
 - Clicking a card or a terminal row focuses its pane (`pane.focus`), or peeks a
   terminal with no pane (`terminal.peek`). Ports belong to the terminal that
-  listens, so they show on that terminal's row; a terminal started by an agent
-  appears in the column like any other.
+  listens, so they show on that terminal's row or attached sub-session card; a
+  terminal started by an agent without a pane is attached under the agent's
+  card rather than listed in the column. A sub-session reports raw status words
+  (no pane): `error` shows as blocked and `done` as idle.
 - **New Claude Session** looks the agent up with `knownAgents()` (icon and
   `run` argv), then starts a labelled core terminal in the active space at the
   focused cwd (`hc run --keep --label herdr.space=… --label herdr.tab=…`), so
@@ -103,8 +111,9 @@ Programs: `hc run`, `lsof -nP -iTCP -sTCP:LISTEN -F pcn`, `ps -axo pid=,ppid=`,
 
 ## Watch out
 
-- The 26px row unit is load-bearing: card heights are computed in units, so odd
-  extra content can leave a card clipped or a gap in the grid.
+- Card heights are computed from the layout constants, not measured, so keep
+  `CARD_H`, `LINK_H`, `SUB_CARD_H` and `SUB_PORT_ROW` in step with the card's
+  content or a card will clip or gain bottom padding.
 - `lsof`/`ps` are local-machine only; remote spaces contribute terminals but no
   port or parent data.
 - Repo grouping is a path heuristic (`.worktrees/<repo>/` or `Development/<repo>`);

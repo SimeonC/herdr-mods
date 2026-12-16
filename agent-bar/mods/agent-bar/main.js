@@ -18,14 +18,18 @@ const agentCommand = (argv) => ["fish", "-lic", "exec $argv[2..]", "fish", ...ar
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 
-// The card grid: a fixed width and one 26px row unit. A plain card is two
-// units; a card with a linked parent, servers or child rows spans more.
+// The card grid: fixed-width cards stacked into columns, each card as tall as
+// its content (a linked-parent line and attached sub-session cards add height).
 const CARD_W = 232;
 const GAP = 6;
-const UNIT = 26;
 const PAD = 6;
-const BASE_H = 50;   // title and where lines
-const LINK_H = 15;   // the linked-parent line
+const CARD_H = 56;   // project, title and where lines with padding and border
+const LINK_H = 16;   // the linked-parent line and its gap
+// Sub-sessions an agent started (terminals with no pane of their own) attach
+// under its card as small cards: one line each, plus a row per pair of ports.
+const SUB_CARD_H = 26;
+const SUB_CARD_GAP = 3;
+const SUB_PORT_ROW = 21;
 
 // The terminal column: one fixed-width column on the right, one row per
 // terminal, and its ports laid out two to a row.
@@ -39,38 +43,24 @@ const PORT_CELL_W = Math.floor((TERM_INNER - PORT_GAP) / 2);
 
 const chipLabel = (s) => `${s.command || s.term.program?.name || "server"} :${s.port}`;
 
-const spanFor = (extras) =>
-  Math.max(2, Math.ceil((BASE_H + extras.reduce((n, h) => n + h, 0) + GAP) / (UNIT + GAP)));
-const spanH = (span) => span * UNIT + (span - 1) * GAP;
-
 function push(map, key, value) {
   const list = map.get(key);
   if (list) list.push(value);
   else map.set(key, [value]);
 }
 
-// Row-major grid placement, dense: each card takes the first free slot that
-// fits its row span, so a tall card leaves no hole beside it.
+// Masonry placement: each card goes into the currently shortest column
+// (leftmost on a tie), so cards keep their order and leave no gap beside a tall
+// one.
 function placeGrid(cards, cols) {
-  const taken = [];
-  const free = (row, col, span) => {
-    for (let r = row; r < row + span; r++) if (taken[r]?.has(col)) return false;
-    return true;
-  };
-  const out = [];
-  for (const card of cards) {
-    let done = false;
-    for (let row = 0; !done; row++) {
-      for (let col = 0; col < cols; col++) {
-        if (!free(row, col, card.span)) continue;
-        for (let r = row; r < row + card.span; r++) (taken[r] ??= new Set()).add(col);
-        out.push({ ...card, row, col });
-        done = true;
-        break;
-      }
-    }
-  }
-  return out;
+  const heights = Array(cols).fill(0);
+  return cards.map((card) => {
+    let col = 0;
+    for (let c = 1; c < cols; c++) if (heights[c] < heights[col]) col = c;
+    const top = heights[col];
+    heights[col] = top + card.h + GAP;
+    return { ...card, top, col };
+  });
 }
 
 // The repo a checkout belongs to: the segment after `.worktrees/` or
@@ -619,11 +609,12 @@ export default class AgentBar extends View {
   }
 
   // A port in the terminal column's fixed two-column grid: the label truncates
-  // with an ellipsis, the ↗ still opens the URL.
-  portCell(t, s) {
+  // with an ellipsis, the ↗ still opens the URL. `width` lets a card's narrower
+  // sub-session port grid reuse the same cell.
+  portCell(t, s, width = PORT_CELL_W) {
     return own(h_flex())
       .id(`tc-${s.term.address}-${s.port}`)
-      .w(PORT_CELL_W)
+      .w(width)
       .flex_none()
       .h(PORT_H)
       .pl(3)
@@ -669,8 +660,10 @@ export default class AgentBar extends View {
     const agentAddrs = new Set(all.map((a) => a.address));
     const agentByAddr = new Map(all.map((a) => [a.address, a]));
 
-    // Agents are the grid's cards. Every other live terminal goes to the right
-    // column; `cardAddrs` still names the terminals that can own a link.
+    // Agents are the grid's cards. A sub-session (a terminal an agent started
+    // without a pane of its own) attaches under its agent's card; every other
+    // live terminal goes to the right column. `cardAddrs` still names the
+    // terminals that can own a link.
     const cardAddrs = new Set(agentAddrs);
     const shells = [];
     const transient = [];
@@ -682,15 +675,32 @@ export default class AgentBar extends View {
       }
       return false;
     };
+    // The nearest agent above a terminal: the card its sub-session attaches to.
+    const agentAncestor = (addr) => {
+      let p = byAddr.get(addr)?.parent, hops = 0;
+      while (p && hops++ < 12) {
+        if (agentAddrs.has(p)) return p;
+        p = byAddr.get(p)?.parent;
+      }
+      return null;
+    };
     // System terminals show only under the Systems tab, grouped by system.
     const sysGroups = new Map();
     for (const x of terms) {
       if (x.state === "live" && x.labels?.[SYS]) push(sysGroups, x.labels[SYS], x);
     }
     for (const list of sysGroups.values()) list.sort((a, b) => (a.created_ms ?? 0) - (b.created_ms ?? 0));
+    const subsByAgent = new Map();
     for (const x of terms) {
       if (x.state !== "live" || agentAddrs.has(x.address) || x.labels?.[SYS]) continue;
       const popped = paneMap.has(x.address) || Boolean(x.labels?.["herdr.space"]);
+      if (!popped) {
+        const owner = agentAncestor(x.address);
+        if (owner) {
+          push(subsByAgent, owner, x);
+          continue;
+        }
+      }
       if (popped || !liveAncestor(x.address)) {
         cardAddrs.add(x.address);
         shells.push(x);
@@ -698,6 +708,31 @@ export default class AgentBar extends View {
         transient.push(x);
       }
     }
+    // Sub-sessions of `root` in tree order, each with its depth and whether it
+    // is its parent's last child (for the tree connector on its card).
+    const subsOf = (root) => {
+      const list = subsByAgent.get(root) ?? [];
+      if (!list.length) return [];
+      const mine = new Set(list.map((x) => x.address));
+      const kids = new Map();
+      for (const x of list) {
+        const p = x.parent;
+        push(kids, p === root || mine.has(p) ? p : root, x);
+      }
+      const out = [];
+      const seen = new Set();
+      const walk = (addr, depth) => {
+        const children = (kids.get(addr) ?? []).filter((x) => !seen.has(x.address));
+        children.forEach((x, i) => {
+          seen.add(x.address);
+          const last = i === children.length - 1;
+          out.push({ x, depth, last });
+          walk(x.address, depth + 1);
+        });
+      };
+      walk(root, 0);
+      return out;
+    };
     const parentCard = (addr) => {
       let p = byAddr.get(addr)?.parent, hops = 0;
       while (p && hops++ < 12) {
@@ -713,8 +748,8 @@ export default class AgentBar extends View {
       return clean(x?.title) || x?.name || x?.foreground?.command || x?.program?.name || addr;
     };
 
-    // Ports belong to the terminal that listens: every live non-agent terminal
-    // has a row in the column, so that row is where its ports show.
+    // Ports belong to the terminal that listens: a terminal's row in the column
+    // shows them, and a sub-session's attached card does.
     const attached = new Map();
     for (const [addr, entry] of this.servers) {
       const term = live.get(addr);
@@ -861,6 +896,89 @@ export default class AgentBar extends View {
         .when(servers.length > 0, (el) => el.child(portGrid(servers)));
     };
 
+    // A sub-session's card, attached under its agent's card: status, icon, name
+    // and any ports it listens on. Clicking focuses it when it has a pane, else
+    // peeks at it; nested sub-sessions are indented and carry a tree connector.
+    const subCard = (x, depth, last) => {
+      const pane = paneMap.get(x.address) ?? null;
+      const servers = attached.get(x.address) ?? [];
+      const entries = queueFor(x.address);
+      const name = x.name || x.template || x.program?.name || x.address;
+      const pic = icon(x.program, 12, t.muted);
+      // A sub-session without a pane reports raw words; error is blocked, and
+      // done is not its own news (it reports to its parent), so it reads idle.
+      const status = x.status === "error" ? "blocked" : x.status === "done" ? "idle" : x.status;
+      const isFocused = Boolean(focus
+        && ((pane && focus.pane === pane) || focus.terminal === x.address));
+      const path = x.cwd ?? null;
+      // Two port cells across the card's inner width, after the depth indent.
+      const portW = Math.floor((CARD_W - 4 - 12 - 2 - 10 - depth * 8 - PORT_GAP) / 2);
+      let el = own(v_flex())
+        .id(`ab-sub-${x.address}`)
+        .w_full()
+        .flex_none()
+        .pl(5 + depth * 8)
+        .pr(5)
+        .py(4)
+        .gap(3)
+        .rounded(6)
+        .border(1)
+        .border_color(isFocused ? t.accent : t.border)
+        .bg(isFocused ? `${t.accent}2e` : t.raised)
+        .cursor_pointer()
+        .hover((hover) => hover.bg(isFocused ? `${t.accent}3d` : t.hover))
+        .tooltip(`${name}${path ? `\n${path}` : ""}${status ? `\n${status}` : ""}${queueTooltip(entries)}`)
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          if (pane) run("pane.focus", { pane });
+          else run("terminal.peek", { terminal: x.address });
+        })
+        .on_mouse_down("right", (_e, cx) => {
+          cx.stop_propagation();
+          openOverlay({
+            mod: "menu", kind: "popup", width: 200,
+            props: { tab: "pane", target: { pane, terminal: x.address } },
+          });
+        })
+        .child(
+          h_flex().w_full().gap(4).items_center()
+            .child(div().flex_none().text_size(9.5).text_color(t.dim).child(last ? "└─" : "├─"))
+            .when(entries.length > 0, (child) => child.child(queueGlyphs(t, status, entries)))
+            .when(entries.length === 0 && Boolean(status), (child) => child.child(statusGlyph(t, status)))
+            .when(entries.length === 0 && !status, (child) => child.child(
+              div().size(7).flex_none().rounded(4).border(1.2).border_color(t.dim),
+            ))
+            .when(Boolean(pic), (child) => child.child(pic))
+            .when(!pic, (child) => child.child(svg("mods/agent-bar/terminal.svg").size(12).flex_none().text_color(t.muted)))
+            .child(div().flex_1().min_w(0).truncate().line_height(1.4).text_size(11).font_medium()
+              .text_color(isFocused || status === "working" ? t.foreground : t.muted).child(name))
+            .when(status === "blocked", (child) => child.child(
+              div().px(4).h(14).rounded(3).bg(t.blocked + "26").text_size(9).font_semibold()
+                .text_color(t.blocked).flex().items_center().child("Needs you"),
+            )),
+        );
+      if (servers.length > 0) {
+        el = el.child(
+          h_flex().flex_wrap().gap(PORT_GAP)
+            .children(servers.map((s) => this.portCell(t, s, portW))),
+        );
+      }
+      return el;
+    };
+
+    // The height of an attached sub-session card, with its ports.
+    const subCardH = (x) => {
+      const servers = attached.get(x.address) ?? [];
+      const rows = Math.ceil(servers.length / 2);
+      return SUB_CARD_H + (rows ? rows * SUB_PORT_ROW : 0);
+    };
+    // The height an agent card needs: its own content plus any attached cards.
+    const cardH = (link, subs) => CARD_H
+      + (link ? LINK_H : 0)
+      + (subs.length
+        ? 1 + subs.reduce((n, s) => n + subCardH(s.x), 0) + (subs.length - 1) * SUB_CARD_GAP
+        : 0);
+
     const needs = all.filter((a) => a.status === "blocked").length;
     const cleanup = shared("branch-cleanup") ?? {};
     const cleanupTotal = Number(cleanup.total) || 0;
@@ -880,8 +998,9 @@ export default class AgentBar extends View {
       const link = parentOf.get(a.address) ?? null;
       const siblings = link ? (kids.get(link) ?? []) : [];
       const lastSibling = siblings[siblings.length - 1] === a.address;
-      const span = spanFor(link ? [LINK_H] : []);
-      const el = own(v_flex())
+      const subs = subsOf(a.address);
+      const h = cardH(link, subs);
+      let el = own(v_flex())
         .id(`ab-${a.address}`)
         .w(CARD_W)
         .flex_none()
@@ -928,7 +1047,12 @@ export default class AgentBar extends View {
                 .text_color(t.blocked).flex().items_center().child("Needs you"),
             )),
         );
-      return { el, span };
+      if (subs.length) {
+        let attachedCards = v_flex().w_full().flex_none().gap(SUB_CARD_GAP);
+        for (const sub of subs) attachedCards = attachedCards.child(subCard(sub.x, sub.depth, sub.last));
+        el = el.child(attachedCards);
+      }
+      return { el, h };
     };
 
     const tabInfo = new Map();
@@ -1206,7 +1330,8 @@ export default class AgentBar extends View {
     const avail = Math.max(CARD_W, (viewW || 1120) - PAD * 2);
     const cols = Math.max(1, Math.floor((avail + GAP) / (CARD_W + GAP)));
     const placed = placeGrid(items, cols);
-    const gridH = placed.reduce((h, p) => Math.max(h, p.row * (UNIT + GAP) + spanH(p.span)), 0);
+    const gridH = placed.length
+      ? Math.max(...placed.map((p) => p.top + p.h)) : 0;
 
     // The right column's tabs: Systems (running/total) and Terminals.
     const systemList = systemsOf(this.sysConfig ?? {}, this.sysState ?? {}, sysGroups);
@@ -1409,8 +1534,8 @@ export default class AgentBar extends View {
                   .children(placed.map((p) => p.el
                     .absolute()
                     .left(p.col * (CARD_W + GAP))
-                    .top(p.row * (UNIT + GAP))
-                    .h(spanH(p.span)))),
+                    .top(p.top)
+                    .h(p.h))),
               )),
           )
           .child(
