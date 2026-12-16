@@ -5,10 +5,20 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import {
-  agents, appHome, checking, closeOverlay, exec, knownAgents, nextCommand,
+  agents, appHome, checking, closeOverlay, exec, hc, knownAgents, nextCommand,
   notify, openOverlay, panes, props, readTextFile, run, setShared, shared,
   spaces, terminals, theme, writeTextFile,
 } from "herdr";
+
+// Herdr's tab.new wraps the program in a login shell that stays open, leaving
+// a prompt after an agent exits. Start a labelled core terminal instead: Herdr
+// shows it as a tab and closes it when the program exits.
+const randomId = (prefix) =>
+  prefix + Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+
+// exec replaces the login shell, so the login profile loads but the terminal
+// ends with the agent rather than a shell.
+const agentCommand = (argv) => ["fish", "-lic", "exec $argv[2..]", "fish", ...argv];
 
 const CACHE_VERSION = 1;
 const MAX_CACHE_BYTES = 900 * 1024;
@@ -466,21 +476,31 @@ export default class FirstStart extends View {
     this.busy = session.id;
     cx.notify();
     try {
-      // Let Herdr create the space or tab with its name and folder, rather
-      // than creating it from an hc label and renaming it after it appears.
-      // A labelled terminal's space takes the app's folder and keeps that
-      // name if the rename misses the window, so continued tasks showed up
-      // under the wrong space.
       const space = this.spaceFor(session.cwd);
-      const argv = [...this.agentRun, "--resume", session.id];
+      const spaceId = space?.id ?? randomId("sp");
+      const tabId = randomId("tb");
       const tabName = (session.title || "Session").slice(0, 40);
-      if (space) {
-        run("tab.new", { name: tabName, space: space.id, folder: session.cwd, argv });
-      } else {
-        const spaceName = projectLabel(session.cwd).split(" / ").pop() || "Session";
-        run("space.new", {
-          name: spaceName.slice(0, 40), tab: tabName, folder: session.cwd, argv,
-        });
+      const spaceName = projectLabel(session.cwd).split(" / ").pop() || "Session";
+      const argv = agentCommand([...this.agentRun, "--resume", session.id]);
+      const r = await hc([
+        "run", "--bg", "--no-parent", "--keep", "--cwd", session.cwd,
+        "--label", `herdr.space=${spaceId}`, "--label", `herdr.tab=${tabId}`,
+        "--", ...argv,
+      ]);
+      if (r.code !== 0) {
+        throw new Error((r.stderr || r.stdout || "").trim() || "Could not start the session.");
+      }
+      // Adoption is asynchronous; name the space and tab once Herdr has them.
+      let shown = false;
+      for (let i = 0; i < 10 && !shown; i++) {
+        if (i) await cx.sleep(100);
+        shown = Boolean(spaces().find((s) => s.id === spaceId)?.tabs.some((t) => t.id === tabId));
+      }
+      if (shown) {
+        if (!space) run("space.rename", { id: spaceId, name: spaceName.slice(0, 40) });
+        run("tab.rename", { id: tabId, name: tabName });
+        run("space.select", { id: spaceId });
+        run("tab.select", { id: tabId });
       }
     } catch (error) {
       notify({
