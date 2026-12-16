@@ -323,7 +323,6 @@ export default class FirstStart extends View {
     if (live) {
       run("space.select", { id: live.space });
       run("pane.focus", { pane: live.pane });
-      this.close();
       return;
     }
     if (!session.cwd || !session.cwdExists) {
@@ -353,7 +352,6 @@ export default class FirstStart extends View {
           name: spaceName.slice(0, 40), tab: tabName, folder: session.cwd, argv,
         });
       }
-      this.close();
     } catch (error) {
       notify({
         title: "Could not continue session",
