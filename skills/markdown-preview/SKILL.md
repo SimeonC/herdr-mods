@@ -6,7 +6,7 @@ description: Open Herdr's rendered Markdown review over the current Claude sessi
 # Markdown review
 
 The `markdown-preview` Herdr mod shows a floating window over the session: a
-dropdown of the changed `.md` files in the checkout, a rendered preview,
+dropdown of the unstaged/staged `.md` files in the checkout (or the last commit's changed `.md` files when there are none), a rendered preview,
 line-anchored comments, and **Send review**, which pastes the review into the
 Claude terminal that opened it and presses Enter.
 

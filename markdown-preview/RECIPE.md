@@ -19,10 +19,12 @@ herdr-app do markdown-preview.open
 
 - **Header:** the repo name and the target terminal (`claude-code · t6h`), with
   **Refresh** and **Close**.
-- **File bar:** a dropdown of every changed `.md`/`.markdown` file in the repo.
-  The current file and its Git status (`M`, `A`, `R`, `new`) are shown; opening
-  the list adds a filter field. Modified, added, renamed and untracked files
-  are listed; deleted files are not.
+- **File bar:** a dropdown of every unstaged or staged `.md`/`.markdown` file
+  in the repo. When the working tree has none, it lists the Markdown files
+  changed or added in the last commit on the branch, marked `last commit`. The
+  current file and its Git status (`M`, `A`, `R`, `new`) are shown; opening the
+  list adds a filter field. Modified, added, renamed and untracked files are
+  listed; deleted files are not.
 - **Preview:** the working-tree file rendered as Markdown. Select text to
   comment: a composer opens directly under the block holding the selection,
   tagged with its exact source lines (`L40–42`) and the quoted text. **Comment**
@@ -49,9 +51,12 @@ herdr-app do markdown-preview.open
   folder, target terminal, selected file and comments. Comments survive closing
   and reopening the window for that tab, and never leak into another tab.
 - The file list comes from `git status --porcelain=v1 -z` at the repository
-  root, so it follows the working tree. The list and open file are re-read
-  every five seconds while the Herdr window is visible; a quiet refresh only
-  redraws when something changed.
+  root (staged and unstaged changes), so it follows the working tree. If that
+  has no Markdown files, it falls back to `git show --format= --name-status -z
+  --first-parent --root HEAD`, listing Markdown files changed or added in the
+  last commit. The list and open file are re-read every five seconds while the
+  Herdr window is visible; a quiet refresh only redraws when something
+  changed.
 - **Send review** runs `hc send <terminal> <digest>`, which pastes the grouped
   comments and presses Enter in the Claude session that opened the preview.
   The digest names each file, line range, quoted selection and comment. After a
@@ -82,7 +87,7 @@ herdr-app do markdown-preview.open
 `closeOverlay`, `focused`, `panes`, `terminals`, `shared`, `setShared`,
 `nextCommand`, `run`, `hc`, `theme`, `window`, `settings`, `appHome`, `checking`).
 `TextView.markdown` renders and maps selections back to source ranges.
-Programs: `git rev-parse`, `git status`. The review is sent with `hc send`.
+Programs: `git rev-parse`, `git status`, `git show`. The review is sent with `hc send`.
 
 ## Watch out
 
@@ -95,7 +100,9 @@ Programs: `git rev-parse`, `git status`. The review is sent with `hc send`.
   not necessarily Herdr's focused pane.
 - Local checkouts only: the mod scans and reads the folder on this machine; a
   remote space's path is not fetched.
-- Only files Git reports as changed are listed; a clean Markdown file is not.
+- Only files Git reports as changed are listed; a clean Markdown file is not,
+  and a clean checkout falls back to the last commit's Markdown files rather
+  than an empty list.
 - Line numbers are captured when a comment is added. Editing the file
   afterwards does not move existing comments.
 

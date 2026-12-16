@@ -167,10 +167,59 @@ function fresh(request) {
   return request;
 }
 
-// Changed Markdown in the repository that holds `folder`: modifications,
-// additions, renames and untracked files. Deleted files are left out.
+// Markdown files changed in the last commit on the current branch (HEAD),
+// compared with its first parent; the root commit lists every added file.
+async function lastCommitMarkdown(root) {
+  const result = await exec(
+    "git",
+    [
+      "-c",
+      "core.quotePath=false",
+      "show",
+      "--format=",
+      "--name-status",
+      "-z",
+      "--first-parent",
+      "--root",
+      "HEAD",
+    ],
+    { cwd: root },
+  );
+  if (result.code !== 0) {
+    const message = (result.stderr || "git show failed").trim().split("\n")[0];
+    // A repository without commits has no last commit; that is an empty list.
+    if (/does not have any commits|unknown revision|bad revision/i.test(message)) {
+      return { files: [], error: null };
+    }
+    return { files: [], error: message };
+  }
+
+  const parts = result.stdout.split("\0");
+  const files = [];
+  for (let i = 0; i < parts.length; i++) {
+    const status = parts[i];
+    if (!status) continue;
+    let path = parts[i + 1] ?? "";
+    i += 1;
+    // A rename or copy is followed by its new path.
+    if (status[0] === "R" || status[0] === "C") {
+      path = parts[i + 1] ?? path;
+      i += 1;
+    }
+    if (!/\.(md|markdown)$/i.test(path)) continue;
+    if (status.includes("D")) continue;
+    files.push({ path, xy: status, status: statusLabel(status) });
+  }
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  return { files, error: null };
+}
+
+// Markdown files to review in the repository that holds `folder`: staged and
+// unstaged changes (modifications, additions, renames and untracked files),
+// falling back to the Markdown files changed or added in the last commit when
+// the working tree has none. Deleted files are left out.
 async function changedMarkdown(folder) {
-  if (!folder) return { files: [], root: null, error: "No folder to scan." };
+  if (!folder) return { files: [], root: null, origin: null, error: "No folder to scan." };
 
   let root = folder;
   try {
@@ -179,12 +228,13 @@ async function changedMarkdown(folder) {
       return {
         files: [],
         root: null,
+        origin: null,
         error: (top.stderr || "Not a Git repository").trim().split("\n")[0],
       };
     }
     root = top.stdout.trim();
   } catch (error) {
-    return { files: [], root: null, error: error?.message ?? String(error) };
+    return { files: [], root: null, origin: null, error: error?.message ?? String(error) };
   }
 
   try {
@@ -197,6 +247,7 @@ async function changedMarkdown(folder) {
       return {
         files: [],
         root,
+        origin: null,
         error: (result.stderr || "git status failed").trim().split("\n")[0],
       };
     }
@@ -216,9 +267,12 @@ async function changedMarkdown(folder) {
       files.push({ path, xy, status: statusLabel(xy) });
     }
     files.sort((a, b) => a.path.localeCompare(b.path));
-    return { files, root, error: null };
+    if (files.length > 0) return { files, root, origin: "working", error: null };
+
+    const last = await lastCommitMarkdown(root);
+    return { files: last.files, root, origin: "commit", error: last.error };
   } catch (error) {
-    return { files: [], root, error: error?.message ?? String(error) };
+    return { files: [], root, origin: null, error: error?.message ?? String(error) };
   }
 }
 
@@ -315,6 +369,7 @@ export default class MarkdownPreview extends View {
     this.root = null;
     this.terminal = null;
     this.files = [];
+    this.origin = null;
     this.source = "";
     this.selected = null;
     this.comments = [];
@@ -580,6 +635,7 @@ export default class MarkdownPreview extends View {
         this.filter = "";
         this.filterInput.set_value("");
         this.files = [];
+        this.origin = null;
         this.source = "";
         this.selection = null;
         this.menuOpen = false;
@@ -624,11 +680,14 @@ export default class MarkdownPreview extends View {
       if (result.error) {
         this.error = result.error;
         this.files = [];
+        this.origin = null;
         this.source = "";
         filesChanged = true;
       } else {
         this.error = "";
-        filesChanged = !sameFiles(this.files, result.files);
+        const originChanged = this.origin !== result.origin;
+        this.origin = result.origin;
+        filesChanged = originChanged || !sameFiles(this.files, result.files);
         this.files = result.files;
         if (!this.files.some((file) => file.path === this.selected)) {
           this.selected = this.files[0]?.path ?? null;
@@ -945,7 +1004,10 @@ export default class MarkdownPreview extends View {
                 .flex_none()
                 .text_size(10.5)
                 .text_color(t.dim)
-                .child(`${this.files.length} file${this.files.length === 1 ? "" : "s"}`),
+                .child(
+                  `${this.files.length} file${this.files.length === 1 ? "" : "s"}` +
+                    (this.origin === "commit" && this.files.length > 0 ? " · last commit" : ""),
+                ),
             ),
         ),
       );
@@ -1034,7 +1096,11 @@ export default class MarkdownPreview extends View {
               div()
                 .text_size(12.5)
                 .text_color(t.muted)
-                .child(this.loading ? "Loading changed Markdown…" : "No changed Markdown files"),
+                .child(
+                  this.loading
+                    ? "Loading changed Markdown…"
+                    : "No changed or last-commit Markdown files",
+                ),
             )
             .child(
               div()
