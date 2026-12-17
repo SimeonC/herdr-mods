@@ -175,6 +175,7 @@ def dequeue(entry_id):
 
 
 def wait_for_cores(entry_id):
+    announced = False
     while True:
         with locked():
             data = load()
@@ -183,6 +184,19 @@ def wait_for_cores(entry_id):
             me = find(data, entry_id)
             if me is None or me.get("state") == "active":
                 return
+            if not announced:
+                active = sum(e["cores"] for e in data["entries"] if e.get("state") == "active")
+                waiting = sorted(
+                    (e for e in data["entries"] if e.get("state") == "waiting"),
+                    key=lambda e: e.get("seq", 0),
+                )
+                pos = next((i + 1 for i, e in enumerate(waiting) if e.get("id") == entry_id), 0)
+                sys.stderr.write(
+                    "hq: queued for %d core(s) — %d/%d in use, position %d (see `hq status`)\n"
+                    % (me["cores"], active, budget(), pos)
+                )
+                sys.stderr.flush()
+                announced = True
         time.sleep(POLL_SECONDS)
 
 

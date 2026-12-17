@@ -28,6 +28,14 @@ const HEAVY: ReadonlyArray<{ re: RegExp; cores: number }> = [
 const VIA_HQ = /(?:^|[\s;&|(])hq\s+/
 const SKIP_ENV = /\bHQ_SKIP=1\b/
 
+// Light commands that must NOT be wrapped in hq: git plumbing, GitHub CLI,
+// searches, and file ops. `git commit` only becomes heavy if a hook runs
+// tests/lint; otherwise it should run directly, never wait behind test jobs.
+const LIGHT = String.raw`(?:git\s+(?:add|commit|push|pull|fetch|status|diff|log|show|branch|checkout|switch|stash|remote|rev-parse|config)\b|gh\s+\S+|rg\b|grep\b|find\b|cat\b|ls\b|sed\b|awk\b|mkdir\b|rm\b|mv\b|cp\b)`
+const LIGHT_UNDER_HQ = new RegExp(
+  String.raw`(?:^|[\s;&|(])hq\s+(?![^;&|]*--skip\b)(?:(?:-c|--cores|--label)\s*\S+\s+)*(?:--\s+)?` + LIGHT,
+)
+
 function heavyCores(command: string): number | null {
   if (VIA_HQ.test(command) || SKIP_ENV.test(command)) return null
   for (const { re, cores } of HEAVY) if (re.test(command)) return cores
@@ -48,7 +56,10 @@ const POLICY = [
   'its output and exit code. Pick cores by weight: lint/format ~1, typecheck and',
   'unit tests ~2, builds ~3, full Playwright/e2e suites ~4. Omit -c for 1 core.',
   '',
-  'Installs (pnpm install, npm ci, …) are NOT heavy — run them normally.',
+  'NOT heavy — never wrap these in hq: installs (pnpm install, npm ci, …),',
+  'git add/commit/push/pull/fetch/status/diff/log/branch/checkout, gh, rg/grep,',
+  'ls/cat/find, and file edits. Run them directly. A git commit is only heavy',
+  'when a configured hook actually runs tests/lint; otherwise run it directly.',
   'Inspect the queue any time with `hq status` (`--json` for the raw state).',
   'If a command only looks heavy, bypass once with `hq --skip -- <command>`.',
 ].join('\n')
@@ -76,6 +87,14 @@ export const register: Register = (on) => {
   // Nudge: block an un-queued heavy Bash command and name the wrapped form.
   on('tool.call', { tool: 'Bash' }, ($, e, next) => {
     const command = String(e.command ?? '')
+    if (!SKIP_ENV.test(command) && LIGHT_UNDER_HQ.test(command)) {
+      return {
+        deny:
+          `heavy-queue: that command is not heavy — don't wrap it in hq, ` +
+          `or it waits behind test/build jobs. Run it directly:\n\n  ${command.trim()}\n\n` +
+          `If its git hooks really do run tests/lint, queue it explicitly with: HQ_SKIP=1 hq -c <cores> -- <command>`,
+      }
+    }
     const cores = heavyCores(command)
     if (cores === null) return next(e)
     const wrapped = `hq -c ${cores} -- ${command.trim()}`

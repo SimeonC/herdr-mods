@@ -29,11 +29,12 @@ Three parts:
     `~/.local/bin` is already where `hc`/`herdr` live.
   - `prompt.compose` appends a `heavy-queue:policy` section — the **pre-warm**:
     it tells every session there is a shared core budget and to run heavy
-    commands as `hq -c <cores> -- <cmd>`, how to pick cores, and about
-    `hq status`.
+    commands as `hq -c <cores> -- <cmd>`, how to pick cores, what is explicitly
+    NOT heavy (git/gh/search/file commands and installs), and about `hq status`.
   - `tool.call` on `Bash` is the **nudge**: a heavy command that is not already
     going through `hq` and is not bypassed is denied with the exact wrapped
-    command to re-run.
+    command to re-run. It also denies wrapping a light command (git/gh/search/
+    file ops) in `hq`, so commits don't queue behind test jobs.
 - **A Herdr badge** (the `agent-bar` mod in this repo) reads the queue state and
   shows each session's waiting position / running state on its card.
 
@@ -54,8 +55,9 @@ Three parts:
   ones, and the budget fills as `1+3` / `2+2`.
 - **Lifecycle:** enqueue → poll (~0.3 s) under the lock until admitted → run the
   child with pass-through stdio and exit code → remove its own entry in a
-  `finally` / on a signal. A `kill -9` leaves a dead pid that the next poller
-  prunes, freeing its cores.
+  `finally` / on a signal. If it has to wait, it prints one stderr line with its
+  position and the current core usage so a queued command doesn't look stalled.
+  A `kill -9` leaves a dead pid that the next poller prunes, freeing its cores.
 
 ## CLI
 
@@ -81,7 +83,8 @@ hq status [--json]                # budget, running holders, waiting positions
 
 A command is left alone (not nudged) when it is already going through `hq` (use
 `hq --skip -- <cmd>` to run it now without queueing) or when it is prefixed with
-`HQ_SKIP=1`.
+`HQ_SKIP=1`. `hq --skip` also bypasses the light-command guard; use
+`HQ_SKIP=1 hq -c N -- <cmd>` if a git hook really does run tests/lint.
 
 ## Built from
 
