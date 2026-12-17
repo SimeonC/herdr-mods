@@ -349,6 +349,58 @@ function parseJson(raw) {
   }
 }
 
+function parseOrder(raw) {
+  try {
+    const data = JSON.parse(raw ?? "");
+    return Array.isArray(data) ? data.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+// A stable sorter: names keep the positions recorded in the saved order; names
+// not in it yet (new stored systems, new ad-hoc groups) go after them in name
+// order. Adding or deleting an ad-hoc system never moves the others.
+function orderSystems(list, order) {
+  const rank = new Map(order.map((name, i) => [name, i]));
+  return [...list].sort((a, b) => {
+    const ra = rank.get(a.name);
+    const rb = rank.get(b.name);
+    if (ra !== undefined && rb !== undefined) return ra - rb;
+    if (ra !== undefined) return -1;
+    if (rb !== undefined) return 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+// Keep the slots of systems that are absent right now (a stopped ad-hoc group
+// or a stored system being edited) while applying the new visible order.
+function mergeOrder(previous, visible) {
+  const shown = new Set(visible);
+  const out = [];
+  const used = new Set();
+  let i = 0;
+  for (const name of previous) {
+    if (shown.has(name)) {
+      while (i < visible.length && used.has(visible[i])) i++;
+      if (i < visible.length) {
+        out.push(visible[i]);
+        used.add(visible[i]);
+        i++;
+      }
+    } else if (!out.includes(name)) {
+      out.push(name);
+    }
+  }
+  for (const name of visible) {
+    if (!used.has(name)) {
+      out.push(name);
+      used.add(name);
+    }
+  }
+  return out;
+}
+
 function systemsOf(config, state, groups) {
   const names = [...new Set([...Object.keys(config), ...groups.keys()])].sort();
   return names.map((name) => {
@@ -384,6 +436,9 @@ export default class AgentBar extends View {
     this.sysRenameInput = null;  // InputState for that name
     this.sysConfirmDelete = null; // the stopped system awaiting a second click on Delete
     this.sysDangerHover = null;  // id of the red button under the pointer
+    this.sysOrder = [];          // systems-order.json: names in the user's order
+    this.sysOrderPending = 0;    // order writes in flight, so a scan cannot undo a drop
+    this.sysDrag = null;         // { name, order } while a card is dragged
     this.sysScroll = ScrollHandle.new();
     this.scanning = false;
     this.scroll = ScrollHandle.new();     // the card area's width, for the grid
@@ -477,6 +532,12 @@ export default class AgentBar extends View {
       } catch {
         this.sysConfig = {};
         this.sysState = {};
+      }
+      try {
+        const order = parseOrder(await readTextFile(`${appHome()}/systems-order.json`));
+        if (!this.sysOrderPending && !this.sysDrag) this.sysOrder = order;
+      } catch {
+        if (!this.sysOrderPending && !this.sysDrag) this.sysOrder = [];
       }
       this.scanning = false;
       cx.notify();
@@ -641,6 +702,50 @@ export default class AgentBar extends View {
           .on_click((_e, cx) => { cx.stop_propagation(); this.openLink(s.url); })
           .child(div().text_size(10).child("↗")),
       );
+  }
+
+  // Dragging a system card re-orders the column live as the pointer enters
+  // another card; releasing merges the visible order with the saved one and
+  // writes systems-order.json.
+  startSysDrag(name, names, cx) {
+    if (this.sysRenaming === name) return;
+    cx.stop_propagation();
+    this.sysDrag = { name, order: mergeOrder(this.sysOrder, names) };
+    cx.notify();
+  }
+
+  sysDragHover(name, hovered, names, cx) {
+    const drag = this.sysDrag;
+    if (!hovered || !drag || drag.name === name) return;
+    for (const n of names) if (!drag.order.includes(n)) drag.order.push(n);
+    const from = drag.order.indexOf(drag.name);
+    const to = drag.order.indexOf(name);
+    if (from < 0 || to < 0 || from === to) return;
+    drag.order.splice(from, 1);
+    drag.order.splice(to, 0, drag.name);
+    cx.notify();
+  }
+
+  endSysDrag(cx) {
+    const drag = this.sysDrag;
+    if (!drag) return;
+    this.sysDrag = null;
+    this.sysOrder = drag.order;
+    this.saveSysOrder(drag.order);
+    cx.notify();
+  }
+
+  async saveSysOrder(order) {
+    this.sysOrderPending++;
+    const path = `${appHome()}/systems-order.json`;
+    try {
+      let previous = null;
+      try {
+        previous = await readTextFile(path);
+      } catch {}
+      await writeTextFile(path, JSON.stringify(order, null, 2), previous);
+    } catch {}
+    this.sysOrderPending--;
   }
 
   render(cx) {
@@ -1334,7 +1439,11 @@ export default class AgentBar extends View {
       ? Math.max(...placed.map((p) => p.top + p.h)) : 0;
 
     // The right column's tabs: Systems (running/total) and Terminals.
-    const systemList = systemsOf(this.sysConfig ?? {}, this.sysState ?? {}, sysGroups);
+    const systemList = orderSystems(
+      systemsOf(this.sysConfig ?? {}, this.sysState ?? {}, sysGroups),
+      this.sysDrag?.order ?? this.sysOrder,
+    );
+    const systemNames = systemList.map((s) => s.name);
     const sysRunning = systemList.filter((s) => s.status !== "stopped").length;
     const column = shared("agent-bar.column") === "systems" ? "systems" : "terminals";
     const columnTab = (key, label, count) => {
@@ -1424,6 +1533,7 @@ export default class AgentBar extends View {
       const confirming = canManage && this.sysConfirmDelete === sys.name;
       // Build the card and append its rows with `.child`: children added after a
       // `.when` chain are dropped, so `.children` cannot follow the action row.
+      const dragging = this.sysDrag?.name === sys.name;
       let card = v_flex()
         .id(`ab-sys-${sys.name}`)
         .flex_none()
@@ -1431,11 +1541,17 @@ export default class AgentBar extends View {
         .gap(4)
         .rounded(7)
         .border(1)
-        .border_color(status === "failed" ? `${t.blocked}80` : t.border)
+        .border_color(dragging ? t.accent : status === "failed" ? `${t.blocked}80` : t.border)
         .bg(t.surface)
+        .when(dragging, (el) => el.opacity(0.72))
+        .cursor_grab()
+        .on_mouse_down("left", (_e, cx) => this.startSysDrag(sys.name, systemNames, cx))
+        .on_hover((hovered, cx) => this.sysDragHover(sys.name, hovered, systemNames, cx))
         .child(
           h_flex().w_full().gap(5).items_center()
-            .tooltip(sys.failed && status === "failed" ? `${tip}\n${sys.failed}` : tip)
+            .tooltip(sys.failed && status === "failed" ? `${tip}\n${sys.failed}` : `${tip}\nDrag to reorder`)
+            .when(!renaming, (el) => el.child(
+              svg("mods/agent-bar/grip.svg").size(11).flex_none().text_color(t.dim)))
             .when(status === "starting" || status === "stopping" || Boolean(busy),
               (el) => el.child(svg("mods/agent-bar/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)))
             .when(!(status === "starting" || status === "stopping" || Boolean(busy)),
@@ -1557,6 +1673,7 @@ export default class AgentBar extends View {
                   .gap(GAP)
                   .overflow_y_scrollbar()
                   .track_scroll(this.sysScroll)
+                  .on_window_mouse_up("left", (_e, cx) => this.endSysDrag(cx))
                   .when(systemList.length === 0, (el) => el.child(
                     div().p(8).text_size(10.5).text_color(t.dim)
                       .child("No systems. Add one to systems.json, or start one with hsys run <system> -- <cmd>."),

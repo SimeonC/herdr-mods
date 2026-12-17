@@ -54,7 +54,9 @@ One bar, top to bottom:
   system, with a state pill, Start/Stop, Restart while running and, for an
   ad-hoc system, Save; each member row carries its own `↻` to restart that step.
   A stopped stored system also gets a red delete button and Rename on the left,
-  with Start on the right. All of these run `$HERDR_APP_HOME/bin/hsys`. See
+  with Start on the right. All of these run `$HERDR_APP_HOME/bin/hsys`. Drag a
+  card by its grip (or anywhere outside its controls) to re-order the column;
+  the order is saved in `$HERDR_APP_HOME/systems-order.json`. See
   `systems/RECIPE.md`.
 
 ## How it behaves
@@ -95,6 +97,13 @@ One bar, top to bottom:
   "kaleidoscope://changeset?path=<focused cwd>"`, the same URL as the `kwatch`
   fish alias. It is icon-only and keeps the app icon's colours (`image`, not
   `svg`).
+- **Systems order** is a list of names in `systems-order.json`, sorted
+  stably: saved names keep their relative order, unknown names (new stored
+  systems or new ad-hoc groups) go after them alphabetically, and names that
+  are absent right now (a stopped ad-hoc group) keep their slot. Dragging moves
+  the card live as the pointer enters another card and writes the merged order
+  on release, so adding or deleting an ad-hoc system never reshuffles the
+  rest.
 
 ## Built from
 
@@ -106,6 +115,8 @@ One bar, top to bottom:
 `mod.open` (`branch-cleanup`, `new-task`, `new-menu`, `markdown-preview`,
 `first-start`),
 `markdown-preview.toggle`, `overlay` via the app.
+Files: `systems.json`, `systems-state.json`, `systems-order.json`,
+`~/.heavy-queue/state.json`, `markdown-preview-request.json`.
 Programs: `hc run`, `lsof -nP -iTCP -sTCP:LISTEN -F pcn`, `ps -axo pid=,ppid=`,
 `open <url>`.
 

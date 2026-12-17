@@ -21,6 +21,10 @@ The agent bar's right column has two tabs above its scroll area:
   terminals, one row each with the step id, status and ports, and a row of
   `↻ <step>` chips that re-run just that step. Clicking a terminal row peeks it.
   While a chain is starting, or after it fails, the runner's row is shown too.
+  Cards are dragged by their grip to re-order the column; the order is kept in
+  `$HERDR_APP_HOME/systems-order.json` by name, so ad-hoc systems coming and
+  going do not reshuffle the others (new names go last, absent ones keep their
+  slot).
 - **Terminals `n`**: every other non-agent terminal, as before. System terminals
   are left out.
 
@@ -118,7 +122,8 @@ in `~`.
   `wait`, `read`, `interrupt`, `kill`, `rm`), `lsof`, `ps`, `curl` and
   `herdr-app` (`ls`, `do tab.rename`). It reads `HERDR_APP_HOME` and
   `HC_TERMINAL_ID`.
-- The `agent-bar` mod reads `systems.json` and `systems-state.json`, and runs
+- The `agent-bar` mod reads `systems.json`, `systems-state.json` and
+  `systems-order.json`, and runs
   `env HERDR_APP_HOME=<appHome> <appHome>/bin/hsys …`.
 - `install.sh` copies `bin/hsys` to `$HERDR_APP_HOME/bin/`. For the live home
   only, it also links `~/.local/bin/hsys`.
