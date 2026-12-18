@@ -1,0 +1,57 @@
+{
+  "SessionStart": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 \"$HOME/.config/herdr-app/mods/first-start/recap.py\" --hook >/dev/null 2>&1",
+          "timeout": 10
+        }
+      ]
+    }
+  ],
+  "UserPromptSubmit": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 \"$HOME/.config/herdr-app/mods/first-start/recap.py\" --hook >/dev/null 2>&1",
+          "timeout": 10
+        }
+      ]
+    }
+  ],
+  "Stop": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 \"$HOME/.config/herdr-app/mods/first-start/recap.py\" --hook >/dev/null 2>&1",
+          "timeout": 10
+        }
+      ]
+    }
+  ],
+  "SessionEnd": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 \"$HOME/.config/herdr-app/mods/first-start/recap.py\" --hook >/dev/null 2>&1",
+          "timeout": 10
+        }
+      ]
+    }
+  ],
+  "SubagentStop": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 \"$HOME/.config/herdr-app/mods/first-start/recap.py\" --hook >/dev/null 2>&1",
+          "timeout": 10
+        }
+      ]
+    }
+  ]
+}

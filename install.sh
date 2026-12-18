@@ -84,6 +84,45 @@ with open(live_path, "w") as f:
     f.write("\n")
 PY
         ;;
+      hooks)
+        [[ -f "$REPO/$item/hooks.json" ]] || continue
+        # The hook command points at the live app home, so only the live
+        # install registers it (dev homes keep their own mods).
+        (( LIVE_HOME )) || continue
+        CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+        mkdir -p "$CLAUDE_DIR"
+        backup "$CLAUDE_DIR/settings.json" "claude-settings.json"
+        python3 - "$CLAUDE_DIR/settings.json" "$REPO/$item/hooks.json" "$item" <<'PY'
+import json, sys
+settings_path, hooks_path, item = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(settings_path) as f:
+        settings = json.load(f)
+except FileNotFoundError:
+    settings = {}
+with open(hooks_path) as f:
+    wanted = json.load(f)
+hooks = settings.setdefault("hooks", {})
+changed = False
+for event, entries in wanted.items():
+    current = hooks.setdefault(event, [])
+    for entry in entries:
+        commands = [h.get("command") for h in entry.get("hooks", []) if h.get("command")]
+        if not commands:
+            continue
+        present = {h.get("command") for e in current for h in e.get("hooks", [])}
+        if all(command in present for command in commands):
+            continue
+        current.append(entry)
+        changed = True
+        for command in commands:
+            print(f"  hooks: added {event} -> {command}")
+if changed:
+    with open(settings_path, "w") as f:
+        json.dump(settings, f, indent=2)
+        f.write("\n")
+PY
+        ;;
       layout:*)
         name="${word#layout:}"
         [[ -f "$REPO/$item/layouts/$name.json" ]] || { echo "missing layout: $item/layouts/$name.json" >&2; exit 1; }

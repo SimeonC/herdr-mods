@@ -7,7 +7,7 @@ import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import {
   agents, appHome, checking, closeOverlay, exec, hc, knownAgents, nextCommand,
   notify, openOverlay, panes, props, readTextFile, run, setShared, shared,
-  spaces, terminals, theme, writeTextFile,
+  spaces, terminals, theme, watchFolder, writeTextFile,
 } from "herdr";
 
 // Herdr's tab.new wraps the program in a login shell that stays open, leaving
@@ -23,8 +23,15 @@ const agentCommand = (argv) => ["fish", "-lic", "exec $argv[2..]", "fish", ...ar
 const CACHE_VERSION = 1;
 const MAX_CACHE_BYTES = 900 * 1024;
 const BOOT_DELAY = 1400;
+// Claude Code hooks keep the session index and cache current as sessions run;
+// the dialog just rolls the cached view for today and renders it. The
+// background copy refreshes the local work (git, PRs, tickets) when its scan
+// in the cache is older than CACHE_MAX_AGE.
+const CACHE_MAX_AGE = 5 * 60 * 1000;
 
-const cachePath = () => `${appHome()}/first-start-cache.json`;
+const dataDir = () => `${appHome()}/first-start`;
+const cachePath = () => `${dataDir()}/cache.json`;
+const legacyCachePath = () => `${appHome()}/first-start-cache.json`;
 const statePath = () => `${appHome()}/first-start-state.json`;
 const configPath = () => `${appHome()}/first-start.json`;
 const scriptPath = () => `${appHome()}/mods/first-start/recap.py`;
@@ -151,6 +158,8 @@ export default class FirstStart extends View {
     this.scanning = false;
     this.refreshQueued = false;
     this.scanAt = 0;
+    this.appliedAt = 0;
+    this.appliedSessionsAt = 0;
     this.filter = "";
     this.showAutomated = shared("first-start.showAutomated") === true;
     this.todayKind = null;
@@ -166,9 +175,20 @@ export default class FirstStart extends View {
     if (this.background) {
       if (checking()) return;
       cx.spawn(async (cx) => { await this.boot(cx); });
+      // Keep the cache warm: roll today's view from the hook-maintained index
+      // and refresh the local work (git, PRs, tickets) when its scan is old.
       cx.spawn(async (cx) => {
+        await this.roll();
         const cache = await this.readCache();
         if (cache?.todayKind) setShared("first-start.todayKind", cache.todayKind);
+        await this.refreshIfStale(cx);
+        cx.timer.every(60 * 1000, (cx) => {
+          cx.spawn(async (cx) => {
+            if (this.closed) return;
+            await this.ensureToday(cx);
+            await this.refreshIfStale(cx);
+          });
+        });
       });
       cx.spawn(async (cx) => {
         for (;;) {
@@ -213,16 +233,28 @@ export default class FirstStart extends View {
       }
     });
     cx.spawn(async (cx) => {
-      const cache = await this.readCache();
-      if (cache) {
-        this.data = cache;
-        this.scanAt = cache.at || 0;
-        this.loading = false;
-        cx.notify();
+      await this.loadInitial(cx);
+      // Adopt cache updates as they land (hook events, background scans).
+      for (;;) {
+        if (this.closed) return;
+        try {
+          await watchFolder(dataDir());
+        } catch {
+          await cx.sleep(2000);
+          continue;
+        }
+        if (this.closed) return;
+        await this.reloadCache(cx);
       }
-      await this.refresh(cx, !cache);
-      cx.timer.every(5 * 60 * 1000, (cx) => {
-        cx.spawn(async (cx) => { await this.refresh(cx, false); });
+    });
+    cx.timer.every(60 * 1000, (cx) => {
+      cx.spawn(async (cx) => {
+        if (this.closed) return;
+        await this.reloadCache(cx);
+        const cache = await this.readCache();
+        if (!cache) return;
+        if (cache.today !== localISODate()) await this.ensureToday(cx);
+        else if (!this.cacheFresh(cache, CACHE_MAX_AGE)) await this.refresh(cx, false);
       });
     });
     cx.spawn(async (cx) => {
@@ -274,40 +306,94 @@ export default class FirstStart extends View {
   }
 
   async readCache() {
+    for (const path of [cachePath(), legacyCachePath()]) {
+      try {
+        const raw = await readTextFile(path);
+        if (!raw || raw.length > MAX_CACHE_BYTES) continue;
+        const data = JSON.parse(raw);
+        if (data && data.v === CACHE_VERSION) return data;
+      } catch {}
+    }
+    return null;
+  }
+
+  cacheFresh(cache, maxAge = CACHE_MAX_AGE) {
+    if (!cache) return false;
+    if (cache.today !== localISODate()) return false;
+    return Date.now() - (cache.at || 0) <= maxAge;
+  }
+
+  applyData(data, cx) {
+    this.data = data;
+    this.scanAt = data.at || 0;
+    this.appliedAt = data.at || 0;
+    this.appliedSessionsAt = data.sessionsAt || 0;
+    this.loading = false;
+    cx.notify();
+  }
+
+  async runRecap(args, timeout) {
+    let result = null;
     try {
-      const raw = await readTextFile(cachePath());
-      if (!raw || raw.length > MAX_CACHE_BYTES) return null;
-      const data = JSON.parse(raw);
-      if (!data || data.v !== CACHE_VERSION) return null;
-      return data;
-    } catch {
-      return null;
+      result = await exec("python3", [scriptPath(), ...args], { timeout });
+    } catch (error) {
+      if (!/not installed|ENOENT|not found/i.test(String(error?.message ?? error))) throw error;
+      result = await exec("python", [scriptPath(), ...args], { timeout });
+    }
+    return result;
+  }
+
+  /// Rebuild today's groups and session list from the hook-maintained index and
+  /// the cached local work, without scanning any transcript or git checkout.
+  async roll() {
+    try { await this.runRecap(["--roll"], 10000); } catch {}
+  }
+
+  async ensureToday(cx) {
+    const cache = await this.readCache();
+    if (cache && cache.today === localISODate()) return cache;
+    await this.roll();
+    const rolled = await this.readCache();
+    if (rolled?.todayKind && shared("first-start.todayKind") !== rolled.todayKind) {
+      setShared("first-start.todayKind", rolled.todayKind);
+    }
+    return rolled;
+  }
+
+  async reloadCache(cx) {
+    if (this.closed) return;
+    const cache = await this.readCache();
+    if (!cache) return;
+    if ((cache.at || 0) > this.appliedAt || (cache.sessionsAt || 0) > this.appliedSessionsAt) {
+      this.applyData(cache, cx);
     }
   }
 
-  async writeCache(data) {
-    try {
-      const text = JSON.stringify(data);
-      if (text.length > MAX_CACHE_BYTES) return;
-      let expected = await readTextFile(cachePath()).catch(() => null);
-      try {
-        await writeTextFile(cachePath(), text, expected);
-      } catch {
-        expected = await readTextFile(cachePath()).catch(() => null);
-        await writeTextFile(cachePath(), text, expected);
-      }
-    } catch {}
+  /// Render the cached recap at once. Hooks keep the sessions current and a
+  /// roll updates today's view; only with no cache at all does the dialog wait
+  /// for a full scan.
+  async loadInitial(cx) {
+    await this.roll();
+    const cache = await this.readCache();
+    if (cache) {
+      this.applyData(cache, cx);
+      return;
+    }
+    if (!this.closed) await this.refresh(cx, true);
+  }
+
+  async refreshIfStale(cx) {
+    if (this.scanning) {
+      this.refreshQueued = true;
+      return;
+    }
+    const cache = await this.readCache();
+    if (this.cacheFresh(cache, CACHE_MAX_AGE)) return;
+    await this.refresh(cx, false);
   }
 
   async scan() {
-    const argv = [scriptPath()];
-    let result = null;
-    try {
-      result = await exec("python3", argv, { timeout: 120000 });
-    } catch (error) {
-      if (!/not installed|ENOENT|not found/i.test(String(error?.message ?? error))) throw error;
-      result = await exec("python", argv, { timeout: 120000 });
-    }
+    const result = await this.runRecap([], 120000);
     if (!result || result.code !== 0) {
       const detail = (result?.stderr || result?.stdout || "").trim();
       throw new Error(detail || `recap.py exited ${result?.code ?? "?"}`);
@@ -331,10 +417,12 @@ export default class FirstStart extends View {
     try {
       const data = await this.scan();
       this.data = data;
-      setShared("first-start.todayKind", data.todayKind ?? null);
+      const kind = data.todayKind ?? null;
+      if (shared("first-start.todayKind") !== kind) setShared("first-start.todayKind", kind);
       this.scanAt = data.at || Date.now();
+      this.appliedAt = data.at || 0;
+      this.appliedSessionsAt = data.sessionsAt || 0;
       this.loading = false;
-      await this.writeCache(data);
     } catch (error) {
       this.error = String(error?.message ?? error);
       this.loading = false;
@@ -1161,7 +1249,7 @@ export default class FirstStart extends View {
       .border_t(1).border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim)
         .child(data
-          ? `Scanned ${ago(this.scanAt)} · ${data.lookbackDays} day lookback · Japan holidays + manual overrides`
+          ? `${this.scanAt ? `Scanned ${ago(this.scanAt)}` : `Sessions updated ${ago(data.sessionsAt || 0) || "just now"}`} · ${data.lookbackDays} day lookback · Japan holidays + manual overrides`
           : ""))
       .child(textButton("fs-edit-dates", "Edit dates…", () => this.openHolidays()))
       .child(div().text_size(10).text_color(t.dim).child("Esc closes"));

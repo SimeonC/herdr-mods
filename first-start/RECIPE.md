@@ -9,7 +9,9 @@ folder.
 
 **Install:** copy `mods/first-start/` into `~/.config/herdr-app/mods/`, add a
 zero-size `first-start-cache` block to the active layout (the `tasks` layout
-has one), merge `keys.json` (`cmd-shift-r` → `mod.open:first-start`), and run
+has one), merge `keys.json` (`cmd-shift-r` → `mod.open:first-start`) and
+`hooks.json` into `~/.claude/settings.json` (`install.sh` does both; the hook
+is only registered for the live app home), and run
 `herdr-app check ~/.config/herdr-app/mods/first-start`. The block is what makes
 it open on boot and lets the Agent bar's **Workday / Day off** button reflect
 today's setting; the dialog also opens from ⌘⇧R, the command palette, or
@@ -119,20 +121,35 @@ badge, and anything touching quantizer work carries a **quantizer** badge.
   `duck-force list` for `--agent me`, `--user me`, `--status IN_PROGRESS` and
   `--work needs_fix,needs_reply`, merged and marked. Running work is read live
   from `panes()`/`agents()` in the dialog itself.
-- **Cache.** The scan result is written to `first-start-cache.json` (under
-  900 KiB). The dialog shows it at once and refreshes in the background, then
-  every five minutes while open. A failed source is listed in the dialog; the
-  rest still renders.
+- **Hooks and cache.** Claude Code hooks (`hooks.json`: SessionStart,
+  UserPromptSubmit, Stop, SessionEnd, SubagentStop) run `recap.py --hook`.
+  Each event scans just that transcript, stores it in the session index
+  `first-start/sessions.json`, and rebuilds the cache `first-start/cache.json`
+  (sessions, groups, today's classification; local work is kept) — so the
+  cache is current as sessions run and startup needs no transcript scan.
+  `recap.py --roll` rebuilds today's groups and session list from the index
+  and cached work in milliseconds; `recap.py` (full scan) reads only
+  transcripts whose mtime/size changed since the index entry, then refreshes
+  git checkouts, PRs and tickets and writes the cache under a lock. The
+  background copy rolls on start and every minute, and runs a full scan when
+  the cached local work is older than five minutes. The dialog rolls, renders
+  the cache at once, and watches `first-start/` so hook and scan updates land
+  without polling or reordering the session list; it only waits for a full
+  scan when there is no cache at all. A failed source is listed in the dialog;
+  the rest still renders.
+- **Ordering.** Session cards, checkouts, PRs and tickets are newest-updated
+  first (last transcript activity / `updatedAt`), never creation order.
 
 ## Built from
 
 `gpui-kit`, `gpui-base`, `herdr` (`spaces`, `agents`, `panes`, `exec`, `hc`,
 `knownAgents`, `openOverlay`, `closeOverlay`, `readTextFile`, `writeTextFile`,
-`appHome`, `theme`, `run`, `notify`, `props`, `checking`, `shared`,
-`setShared`). Programs: `python3`, `sysctl`, `git`, `gh`, `duck-force`,
-`open`/`xdg-open`, `fish`. Files: `~/.claude/projects/*/*.jsonl`,
-`~/.claude/history.jsonl`, `first-start.json`, `first-start-state.json`,
-`first-start-cache.json`.
+`watchFolder`, `appHome`, `theme`, `run`, `notify`, `props`, `checking`,
+`shared`, `setShared`). Programs: `python3`, `sysctl`, `git`, `gh`,
+`duck-force`, `open`/`xdg-open`, `fish`. Files: `~/.claude/projects/*/*.jsonl`,
+`~/.claude/history.jsonl`, `~/.claude/settings.json` (hook registration),
+`first-start.json`, `first-start-state.json`, `first-start/cache.json`,
+`first-start/sessions.json`, `first-start/lock`.
 
 ## Watch out
 
@@ -150,6 +167,15 @@ badge, and anything touching quantizer work carries a **quantizer** badge.
   beyond the head chunk; its AI title is normally enough.
 - Prompt counts prefer `history.jsonl`; a session with no history entries keeps
   the sampled count from the head and tail.
+- The hooks only run when `install.sh` merged `hooks.json` into the live
+  `~/.claude/settings.json` (dev homes skip it; the hook command points at the
+  live mod path). Without hooks the cache still updates on the background
+  full scan, which now reads only changed transcripts. The legacy
+  `first-start-cache.json` is read once and seeded into the index by `--roll`.
+- The hook must stay silent and fast: `--hook` swallows every error, prints
+  nothing (hook stdout is injected into the session) and takes ~0.2s. It
+  writes the index and cache under `first-start/lock`; the full scan merges
+  under the same lock so a hook update during a scan is not lost.
 - Automated detection is a heuristic. A one-prompt session whose first prompt
   looks like a skill run is hidden until **Sub-chats** is on; a real session
   that happens to start that way can be toggled back.

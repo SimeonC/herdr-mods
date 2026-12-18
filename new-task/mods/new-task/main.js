@@ -14,6 +14,9 @@ const DEV_ROOT = () => `${home()}/Development`;
 const CACHE_VERSION = 1;
 // readTextFile caps at 1 MiB; leave room for the rest of the snapshot.
 const MAX_CACHE_BYTES = 900 * 1024;
+// The background copy scans every 5 minutes; a cache younger than this is
+// shown as it is, without rescanning git and gh when the dialog opens.
+const CACHE_FRESH_MS = 6 * 60 * 1000;
 
 const own = (el) =>
   el.on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -781,6 +784,10 @@ export default class NewTask extends View {
     this.background = !props()?.overlay;
     this.filter = "";
     this.at = 0;
+    // The highlighted row's stable key; `at` is its index in the current rows.
+    // Null until the user moves the selection, so rows arriving at open fill in
+    // from the top.
+    this.selectedKey = null;
     this.chosen = null;
     this.manual = false;
     this.error = "";
@@ -813,6 +820,9 @@ export default class NewTask extends View {
     this.baseOpen = false;
     this.baseBranches = [];
     this.baseAt = 0;
+    // Highlighted branch name / project path; `*At` is their index in the
+    // filtered options, resolved from the key each render.
+    this.baseSelected = null;
     this.baseLoading = false;
     this.baseScroll = ScrollHandle.new();
     // The ticket form resolves a code/identifier as it is typed.
@@ -827,6 +837,7 @@ export default class NewTask extends View {
     this.ticketProjectManual = false;
     this.ticketProjectOpen = false;
     this.ticketProjectAt = 0;
+    this.ticketProjectSelected = null;
     this.ticketProjectScroll = ScrollHandle.new();
 
     // The layout keeps a zero-height copy alive to scan in the background and
@@ -841,7 +852,7 @@ export default class NewTask extends View {
     this.input = InputState.new({ placeholder: "Search PRs, worktrees, projects or running sessions…" });
     this.input.on("change", (_e, cx) => {
       this.filter = this.input.value();
-      this.at = 0;
+      this.resetSelection();
       cx.notify();
     });
     this.input.on("submit", (_e, cx) => this.activate(this.pickable()[this.at], cx));
@@ -904,11 +915,12 @@ export default class NewTask extends View {
     // the composer was opened from, changeable for this run.
     this.ticketProjectInput = InputState.new({ placeholder: "Filter projects…" });
     this.ticketProjectInput.on("change", (_e, cx) => {
-      this.ticketProjectAt = 0;
+      this.resetTicketProjectSelection();
       cx.notify();
     });
     this.ticketProjectInput.on("submit", (_e, cx) => {
       const options = this.ticketProjectOptions();
+      this.syncTicketProjectSelection(options);
       const project = options[this.ticketProjectAt] ?? options[0];
       if (project) this.pickTicketProject(project, cx);
     });
@@ -919,10 +931,12 @@ export default class NewTask extends View {
     this.baseInput = InputState.new({ placeholder: "Filter branches…" });
     this.baseInput.on("change", (_e, cx) => {
       this.baseAt = 0;
+      this.baseSelected = null;
       cx.notify();
     });
     this.baseInput.on("submit", (_e, cx) => {
       const options = this.baseOptions();
+      this.syncBaseSelection(options);
       const base = options[this.baseAt] ?? options[0];
       if (base) this.pickBase(base, cx);
     });
@@ -968,9 +982,14 @@ export default class NewTask extends View {
     // restart); show it until the fresh scan lands.
     cx.spawn(async (cx) => {
       const disk = await readDiskCache();
-      if (!disk || !Number.isFinite(disk.at) || disk.at <= (this.cachedAt ?? 0)) return;
-      this.applyCache(disk);
-      cx.notify();
+      if (disk && Number.isFinite(disk.at) && disk.at > (this.cachedAt ?? 0)) {
+        this.applyCache(disk);
+        cx.notify();
+      }
+      if (checking() || this.closed) return;
+      // The background copy scans every 5 minutes; only scan here when the
+      // cache is missing or old enough that it may be behind.
+      if (Date.now() - (this.cachedAt ?? 0) > CACHE_FRESH_MS) await this.refresh(cx, true);
     });
     cx.spawn(async (cx) => {
       const settings = await readSettings();
@@ -1009,7 +1028,6 @@ export default class NewTask extends View {
       }
     });
     if (checking()) return;
-    cx.spawn(async (cx) => { await this.refresh(cx, true); });
   }
 
   close() {
@@ -1100,7 +1118,33 @@ export default class NewTask extends View {
     const at = modes.indexOf(this.mode);
     this.mode = modes[(at + direction + modes.length) % modes.length];
     setShared("new-task.mode", this.mode);
+    this.resetSelection();
+  }
+
+  resetSelection() {
     this.at = 0;
+    this.selectedKey = null;
+  }
+
+  /// Resolve the highlighted row by its stable key, so a rescan that adds,
+  /// removes or reorders rows keeps the same row selected.
+  syncSelection(pickable = this.pickable()) {
+    if (!pickable.length) {
+      this.at = 0;
+      return;
+    }
+    if (this.selectedKey == null) {
+      this.at = Math.max(0, Math.min(this.at, pickable.length - 1));
+      return;
+    }
+    const index = pickable.findIndex((r) => r.key === this.selectedKey);
+    if (index >= 0) {
+      this.at = index;
+      return;
+    }
+    // The selected row is gone: keep the position, not the vanished key.
+    this.at = Math.max(0, Math.min(this.at, pickable.length - 1));
+    this.selectedKey = pickable[this.at]?.key ?? null;
   }
 
   trackComposerInput(state) {
@@ -1146,13 +1190,17 @@ export default class NewTask extends View {
   cycleBase(direction) {
     const options = this.baseOptions();
     if (!options.length) return;
-    this.baseAt = (Math.min(this.baseAt, options.length - 1) + direction + options.length) % options.length;
+    this.syncBaseSelection(options);
+    this.baseAt = (this.baseAt + direction + options.length) % options.length;
+    this.baseSelected = options[this.baseAt] ?? null;
   }
 
   cycleTicketProject(direction) {
     const options = this.ticketProjectOptions();
     if (!options.length) return;
-    this.ticketProjectAt = (Math.min(this.ticketProjectAt, options.length - 1) + direction + options.length) % options.length;
+    this.syncTicketProjectSelection(options);
+    this.ticketProjectAt = (this.ticketProjectAt + direction + options.length) % options.length;
+    this.ticketProjectSelected = options[this.ticketProjectAt]?.path ?? null;
   }
 
   /// Tab walks the Run row while the composer has the keyboard, cycles the
@@ -1168,13 +1216,6 @@ export default class NewTask extends View {
   async refresh(cx, writeCache = false) {
     if (this.refreshing) return;
     this.refreshing = true;
-    // Keep the highlighted row under the pointer as the lists fill in.
-    const selectedKey = this.pickable()[this.at]?.key;
-    const keepSelection = () => {
-      if (!selectedKey) return;
-      const index = this.pickable().findIndex((r) => r.key === selectedKey);
-      if (index >= 0) this.at = index;
-    };
     try {
       // Start from the last good scan, from disk when shared state is gone (a
       // restart) or degraded (an older, partial cache), so a partial scan cannot
@@ -1198,7 +1239,7 @@ export default class NewTask extends View {
       this.projects = withCore(await applyBaseOverrides(merged, await loadBases()), this.core);
       this.worktrees = await scanWorktrees(this.projects, this.worktrees);
       this.loading = false;
-      keepSelection();
+      this.syncSelection();
       cx.notify();
 
       const previous = this.prs;
@@ -1214,7 +1255,7 @@ export default class NewTask extends View {
       // again, so a slow gh call cannot turn known rows into "no checkout".
       this.prs = mergePrs(previous, mineList, assignedList);
       this.link();
-      keepSelection();
+      this.syncSelection();
       cx.notify();
 
       const local = await localPrs(this.projects);
@@ -1234,7 +1275,7 @@ export default class NewTask extends View {
         pr.mine = searched ? this.mineKeys.has(key) : (previousMine.get(key) ?? pr.mine);
       }
       this.link();
-      keepSelection();
+      this.syncSelection();
       this.cachedAt = Date.now();
       if (writeCache) {
         const snapshot = this.cacheSnapshot();
@@ -1568,12 +1609,13 @@ export default class NewTask extends View {
       out.push(...rows);
     }
 
-    out.push({ kind: "manual" });
+    out.push({ kind: "manual", key: "manual" });
     return out;
   }
 
   activate(row, cx) {
     if (!row) return;
+    if (row.key) this.selectedKey = row.key;
     if (row.kind === "session") {
       this.close();
       if (row.pane) run("pane.focus", { pane: row.pane });
@@ -1640,6 +1682,7 @@ export default class NewTask extends View {
       this.baseInput.set_value("");
       this.baseBranches = [];
       this.baseAt = 0;
+      this.baseSelected = null;
       this.loadBaseBranches(cx);
       // Focus after the panel's input exists, or the keystrokes stay in the
       // task field.
@@ -1669,7 +1712,8 @@ export default class NewTask extends View {
       if (this.closed) return;
       this.baseBranches = branches;
       this.baseLoading = false;
-      this.baseAt = Math.max(0, branches.indexOf(this.base ?? this.chosen?.base));
+      this.baseAt = 0;
+      this.baseSelected = this.base ?? this.chosen?.base ?? null;
       cx.notify();
     });
   }
@@ -1684,6 +1728,24 @@ export default class NewTask extends View {
     const q = filter.trim().toLowerCase();
     const matches = q ? this.baseBranches.filter((b) => b.toLowerCase().includes(q)) : this.baseBranches;
     return matches.slice(0, 80);
+  }
+
+  syncBaseSelection(options = this.baseOptions()) {
+    if (!options.length) {
+      this.baseAt = 0;
+      return;
+    }
+    if (this.baseSelected == null) {
+      this.baseAt = Math.max(0, Math.min(this.baseAt, options.length - 1));
+      return;
+    }
+    const index = options.indexOf(this.baseSelected);
+    if (index >= 0) {
+      this.baseAt = index;
+      return;
+    }
+    this.baseAt = Math.max(0, Math.min(this.baseAt, options.length - 1));
+    this.baseSelected = options[this.baseAt] ?? null;
   }
 
   pickBase(base, cx) {
@@ -1808,6 +1870,29 @@ export default class NewTask extends View {
     return out.slice(0, 80);
   }
 
+  resetTicketProjectSelection() {
+    this.ticketProjectAt = 0;
+    this.ticketProjectSelected = null;
+  }
+
+  syncTicketProjectSelection(options = this.ticketProjectOptions()) {
+    if (!options.length) {
+      this.ticketProjectAt = 0;
+      return;
+    }
+    if (this.ticketProjectSelected == null) {
+      this.ticketProjectAt = Math.max(0, Math.min(this.ticketProjectAt, options.length - 1));
+      return;
+    }
+    const index = options.findIndex((p) => p.path === this.ticketProjectSelected);
+    if (index >= 0) {
+      this.ticketProjectAt = index;
+      return;
+    }
+    this.ticketProjectAt = Math.max(0, Math.min(this.ticketProjectAt, options.length - 1));
+    this.ticketProjectSelected = options[this.ticketProjectAt]?.path ?? null;
+  }
+
   setTicketProjectOpen(open, cx) {
     if (open === this.ticketProjectOpen) return;
     this.ticketProjectOpen = open;
@@ -1818,7 +1903,7 @@ export default class NewTask extends View {
       this.composerFocus = true;
       this.ticketInput.blur();
       this.ticketProjectInput.set_value("");
-      this.ticketProjectAt = 0;
+      this.resetTicketProjectSelection();
       cx.timer.after(30, () => {
         if (this.closed || !this.ticketProjectOpen) return;
         this.ticketProjectInput.focus();
@@ -2179,7 +2264,7 @@ export default class NewTask extends View {
     const t = theme();
     const rows = this.rows();
     const pickable = rows.filter((r) => r.kind !== "head");
-    this.at = Math.max(0, Math.min(this.at, pickable.length - 1));
+    this.syncSelection(pickable);
     const sel = pickable[this.at];
     const selIndex = rows.indexOf(sel);
     if (selIndex >= 0) {
@@ -2199,7 +2284,7 @@ export default class NewTask extends View {
     }
     const baseRows = this.baseOpen ? this.baseOptions() : [];
     if (this.baseOpen) {
-      this.baseAt = Math.max(0, Math.min(this.baseAt, baseRows.length - 1));
+      this.syncBaseSelection(baseRows);
       if (baseRows.length) this.baseScroll.scroll_to_item(this.baseAt);
     }
 
@@ -2223,7 +2308,7 @@ export default class NewTask extends View {
         .on_click((_e, cx) => {
           this.mode = id;
           setShared("new-task.mode", id);
-          this.at = 0;
+          this.resetSelection();
           this.ticketProjectOpen = false;
           cx.notify();
         })
@@ -2238,7 +2323,7 @@ export default class NewTask extends View {
         .on_click((_e, cx) => {
           this.scope = id;
           setShared("new-task.scope", id);
-          this.at = 0;
+          this.resetSelection();
           cx.notify();
         })
         .child(label);
@@ -2446,7 +2531,7 @@ export default class NewTask extends View {
       && ticketProject.path !== this.chosen.path);
     const ticketRows = this.ticketProjectOpen ? this.ticketProjectOptions() : [];
     if (this.ticketProjectOpen) {
-      this.ticketProjectAt = Math.max(0, Math.min(this.ticketProjectAt, ticketRows.length - 1));
+      this.syncTicketProjectSelection(ticketRows);
       // The "Choose a project" header is the first item in the scroll view.
       if (ticketRows.length) this.ticketProjectScroll.scroll_to_item(this.ticketProjectAt + 1);
     }
@@ -2856,6 +2941,7 @@ export default class NewTask extends View {
           this.at = k === "down"
             ? (this.at + 1) % pickable.length
             : (this.at + pickable.length - 1) % pickable.length;
+          this.selectedKey = pickable[this.at]?.key ?? null;
           // Going up into another group reveals its header (the item sits below
           // it); going down the header is already just above the item. A wrap
           // from the top jumps down the list, so it keeps the item in view.

@@ -11,6 +11,8 @@ Groups (most recent of each, not a fixed window):
 """
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -25,6 +27,15 @@ HOME = Path(os.path.expanduser("~"))
 APP_HOME = Path(os.environ.get("HERDR_APP_HOME") or (HOME / ".config" / "herdr-app"))
 PROJECTS = HOME / ".claude" / "projects"
 CONFIG_PATH = APP_HOME / "first-start.json"
+# The cache, the per-transcript session index and the lock live together so
+# the mod can watch just this folder for changes.
+DATA_DIR = APP_HOME / "first-start"
+CACHE_PATH = DATA_DIR / "cache.json"
+LEGACY_CACHE_PATH = APP_HOME / "first-start-cache.json"
+INDEX_PATH = DATA_DIR / "sessions.json"
+LOCK_PATH = DATA_DIR / "lock"
+CACHE_VERSION = 1
+INDEX_VERSION = 1
 
 DEFAULT_CONFIG = {
     "lookbackDays": 60,
@@ -272,6 +283,195 @@ def classify_session(session):
     return session
 
 
+def read_json(path):
+    try:
+        with Path(path).open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def write_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name("{}.{}.tmp".format(path.name, os.getpid()))
+    with tmp.open("w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def locked():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    with LOCK_PATH.open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def load_index():
+    data = read_json(INDEX_PATH)
+    if not data or data.get("v") != INDEX_VERSION or not isinstance(data.get("sessions"), dict):
+        return {}
+    return data["sessions"]
+
+
+def save_index(index):
+    write_json(INDEX_PATH, {"v": INDEX_VERSION, "sessions": index})
+
+
+def load_cache():
+    data = read_json(CACHE_PATH)
+    if data is None:
+        data = read_json(LEGACY_CACHE_PATH)
+    if data is not None and data.get("v") != CACHE_VERSION:
+        return None
+    return data
+
+
+def file_stamp(path):
+    try:
+        stat = Path(path).stat()
+    except OSError:
+        return None
+    return int(stat.st_mtime * 1000), stat.st_size
+
+
+def apply_history(session, entry):
+    # history.jsonl has every submitted prompt, so it gives an exact count and
+    # the first prompt even for a transcript too large to read whole.
+    if not entry:
+        return session
+    session["prompts"] = entry["count"]
+    if not session.get("firstPrompt") and entry["first"]:
+        session["firstPrompt"] = entry["first"]
+    if not session.get("lastPrompt") and entry["last"]:
+        session["lastPrompt"] = entry["last"]
+    if session["title"] in (None, "", session["id"]) and entry["first"]:
+        session["title"] = entry["first"]
+    if not session.get("lastAt") and entry["lastAt"]:
+        session["lastAt"] = entry["lastAt"]
+    return session
+
+
+def session_from_record(record, history):
+    session = {key: value for key, value in record.items() if key not in ("mtimeMs", "size")}
+    apply_history(session, history.get(session.get("id")))
+    classify_session(session)
+    return session
+
+
+def prune_index(index, cutoff_ms):
+    for sid in list(index):
+        file = index[sid].get("file")
+        stamp = file_stamp(file) if file else None
+        if stamp is None or stamp[0] < cutoff_ms:
+            del index[sid]
+
+
+def rolled_sessions(index, history, cutoff_ms, max_sessions):
+    sessions = [
+        session_from_record(record, history)
+        for record in index.values()
+        if (record.get("lastAt") or 0) >= cutoff_ms
+    ]
+    sessions.sort(key=lambda item: item["lastAt"], reverse=True)
+    return sessions[:max_sessions]
+
+
+def write_rolled_cache(index, config, history, cutoff_ms, max_sessions, touch_sessions=False):
+    sessions = rolled_sessions(index, history, cutoff_ms, max_sessions)
+    today = datetime.now().date()
+    real_sessions = [session for session in sessions if not session.get("automated")]
+    groups, today_kind, today_holiday = build_groups(real_sessions, config, today)
+    groups_all, _, _ = build_groups(sessions, config, today)
+    cache = load_cache() or {}
+    now = int(time.time() * 1000)
+    cache.update({
+        "v": CACHE_VERSION,
+        "at": cache.get("at") or 0,
+        "sessionsAt": now if (touch_sessions or not cache.get("sessionsAt")) else cache["sessionsAt"],
+        "today": today.isoformat(),
+        "todayKind": today_kind,
+        "todayHoliday": today_holiday,
+        "lookbackDays": max(1, as_int(config.get("lookbackDays"), 60)),
+        "config": str(CONFIG_PATH),
+        "groups": groups,
+        "groupsAll": groups_all,
+        "sessions": sessions,
+        "projects": cache.get("projects") or [],
+        "prs": cache.get("prs") or [],
+        "tickets": cache.get("tickets") or [],
+        "errors": cache.get("errors") or [],
+    })
+    write_json(CACHE_PATH, cache)
+    return cache
+
+
+def roll_cache():
+    """Rebuild today's view from the session index and the cached local work."""
+    config = load_config()
+    lookback = max(1, as_int(config.get("lookbackDays"), 60))
+    max_sessions = max(1, as_int(config.get("maxSessions"), 80))
+    cutoff = int((time.time() - lookback * 86400) * 1000)
+    with locked():
+        index = load_index()
+        if not index:
+            # First run after the upgrade: seed the index from the old cache so
+            # the dialog still opens at once; the full scan will fill it in.
+            legacy = load_cache()
+            for session in (legacy or {}).get("sessions") or []:
+                if isinstance(session, dict) and session.get("id"):
+                    record = dict(session)
+                    record["mtimeMs"] = 0
+                    record["size"] = 0
+                    index.setdefault(session["id"], record)
+            if index:
+                save_index(index)
+        if not index:
+            return None
+        prune_index(index, cutoff)
+        return write_rolled_cache(index, config, {}, cutoff, max_sessions)
+
+
+def hook_update():
+    """Update the session index and cache from one Claude Code hook event."""
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except (ValueError, TypeError):
+        return
+    transcript = payload.get("transcript_path") if isinstance(payload, dict) else None
+    if not transcript:
+        return
+    path = Path(transcript)
+    stamp = file_stamp(path)
+    if not stamp:
+        return
+    session = scan_session(path)
+    if not session:
+        return
+    config = load_config()
+    lookback = max(1, as_int(config.get("lookbackDays"), 60))
+    max_sessions = max(1, as_int(config.get("maxSessions"), 80))
+    cutoff = int((time.time() - lookback * 86400) * 1000)
+    history = history_index()
+    apply_history(session, history.get(session["id"]))
+    classify_session(session)
+    record = dict(session)
+    record["mtimeMs"], record["size"] = stamp
+    with locked():
+        index = load_index()
+        previous = index.get(session["id"])
+        if not previous or stamp[0] >= (previous.get("mtimeMs") or 0):
+            index[session["id"]] = record
+        prune_index(index, cutoff)
+        save_index(index)
+        write_rolled_cache(index, config, history, cutoff, max_sessions, touch_sessions=True)
+
+
 def recent_sessions(cutoff_ms, max_sessions):
     if not PROJECTS.is_dir():
         return [], []
@@ -289,40 +489,45 @@ def recent_sessions(cutoff_ms, max_sessions):
             for entry in entries:
                 if not entry.is_file() or entry.suffix != ".jsonl":
                     continue
-                try:
-                    stat = entry.stat()
-                except OSError:
-                    continue
-                if stat.st_mtime * 1000 >= cutoff_ms:
-                    files.append(entry)
+                stamp = file_stamp(entry)
+                if stamp and stamp[0] >= cutoff_ms:
+                    files.append((entry, stamp))
     except OSError as exc:
         return [], ["{}: {}".format(PROJECTS, exc)]
 
-    sessions = []
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for result in pool.map(scan_session, files):
-            if result:
-                sessions.append(result)
-
-    # history.jsonl has every submitted prompt, so it gives an exact count and
-    # the first prompt even for a transcript too large to read whole.
+    index = load_index()
     history = history_index()
-    for session in sessions:
-        entry = history.get(session["id"])
-        if entry:
-            session["prompts"] = entry["count"]
-            if not session["firstPrompt"] and entry["first"]:
-                session["firstPrompt"] = entry["first"]
-            if not session["lastPrompt"] and entry["last"]:
-                session["lastPrompt"] = entry["last"]
-            if session["title"] in (None, "", session["id"]) and entry["first"]:
-                session["title"] = entry["first"]
-            if not session.get("lastAt") and entry["lastAt"]:
-                session["lastAt"] = entry["lastAt"]
-        classify_session(session)
+    scanned = {}
+    to_scan = []
+    for entry, stamp in files:
+        record = index.get(entry.stem)
+        if record and record.get("mtimeMs") == stamp[0] and record.get("size") == stamp[1]:
+            continue
+        to_scan.append((entry, stamp))
+    if to_scan:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(scan_session, [entry for entry, _ in to_scan]))
+        for (entry, stamp), result in zip(to_scan, results):
+            if not result:
+                continue
+            record = dict(result)
+            apply_history(record, history.get(entry.stem))
+            record["mtimeMs"], record["size"] = stamp
+            scanned[entry.stem] = record
 
-    sessions.sort(key=lambda item: item["lastAt"], reverse=True)
-    return sessions[:max_sessions], errors
+    # Merge under the lock so a hook update that landed during the scan is kept.
+    with locked():
+        current = load_index()
+        for sid, record in scanned.items():
+            previous = current.get(sid)
+            if not previous or (record["mtimeMs"], record["size"]) != (
+                    previous.get("mtimeMs"), previous.get("size")):
+                if not previous or record["mtimeMs"] >= (previous.get("mtimeMs") or 0):
+                    current[sid] = record
+        prune_index(current, cutoff_ms)
+        save_index(current)
+    sessions = rolled_sessions(current, history, cutoff_ms, max_sessions)
+    return sessions, errors
 
 
 def history_index():
@@ -799,11 +1004,28 @@ def as_int(value, default):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--pretty", action="store_true")
+    parser.add_argument("--hook", action="store_true",
+                        help="update the session index and cache from one Claude Code hook event on stdin")
+    parser.add_argument("--roll", action="store_true",
+                        help="rebuild today's view from the session index and cached local work")
     parser.add_argument("--lookback-days", type=int)
     parser.add_argument("--no-git", action="store_true")
     parser.add_argument("--no-gh", action="store_true")
     parser.add_argument("--no-tickets", action="store_true")
     args = parser.parse_args()
+
+    if args.hook:
+        try:
+            hook_update()
+        except Exception:  # noqa: BLE001 - a hook must never fail the caller
+            pass
+        return
+    if args.roll:
+        try:
+            roll_cache()
+        except Exception:  # noqa: BLE001
+            pass
+        return
 
     config = load_config()
     lookback = max(1, args.lookback_days or as_int(config.get("lookbackDays"), 60))
@@ -815,9 +1037,6 @@ def main():
     errors = []
     sessions, session_errors = recent_sessions(cutoff, max_sessions)
     errors.extend(session_errors)
-    real_sessions = [session for session in sessions if not session.get("automated")]
-    groups, today_kind, today_holiday = build_groups(real_sessions, config, today)
-    groups_all, _, _ = build_groups(sessions, config, today)
 
     projects = []
     if not args.no_git:
@@ -843,23 +1062,36 @@ def main():
             errors.append("duck-force: {}".format(exc))
 
     errors = list(dict.fromkeys(error for error in errors if error))
-
-    result = {
-        "v": 1,
-        "at": int(time.time() * 1000),
-        "today": today.isoformat(),
-        "todayKind": today_kind,
-        "todayHoliday": today_holiday,
-        "lookbackDays": lookback,
-        "config": str(CONFIG_PATH),
-        "groups": groups,
-        "groupsAll": groups_all,
-        "sessions": sessions,
-        "projects": projects,
-        "prs": prs,
-        "tickets": tickets,
-        "errors": errors,
-    }
+    now_ms = int(time.time() * 1000)
+    history = history_index()
+    partial = args.no_git or args.no_gh or args.no_tickets
+    with locked():
+        # Rebuild from the index under the lock: a hook may have updated a
+        # session while git/gh were running.
+        index = load_index()
+        fresh = rolled_sessions(index, history, cutoff, max_sessions)
+        real_sessions = [session for session in fresh if not session.get("automated")]
+        groups, today_kind, today_holiday = build_groups(real_sessions, config, today)
+        groups_all, _, _ = build_groups(fresh, config, today)
+        result = {
+            "v": CACHE_VERSION,
+            "at": now_ms,
+            "sessionsAt": now_ms,
+            "today": today.isoformat(),
+            "todayKind": today_kind,
+            "todayHoliday": today_holiday,
+            "lookbackDays": lookback,
+            "config": str(CONFIG_PATH),
+            "groups": groups,
+            "groupsAll": groups_all,
+            "sessions": fresh,
+            "projects": projects,
+            "prs": prs,
+            "tickets": tickets,
+            "errors": errors,
+        }
+        if not partial:
+            write_json(CACHE_PATH, result)
     if args.pretty:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:

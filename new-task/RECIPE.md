@@ -86,11 +86,19 @@ An 880×720 dialog, top to bottom:
   folder or path; a bare name resolves to the remote-tracking branch, else the
   local branch.
 - The last good scan is written to `new-task-cache.json` (and
-  `shared("new-task.cache")`). The dialog opens from it, so a restart shows the
-  PRs, worktrees and projects at once while the fresh scan runs. A refresh
+  `shared("new-task.cache")`). The dialog opens from it and only rescans when
+  the cache is missing or older than six minutes (the background copy scans
+  every five), so opening it does not start a scan or move rows. A refresh
   merges into that snapshot: a repo whose git or `gh` call fails keeps its last
   good project, worktrees and PR branch instead of turning into "not checked
   out". Projects are scanned six at a time and the identity calls retry once.
+- Selections are tracked by stable key, not index; the `*At` fields are
+  resolved from the key each render. The list uses row keys (`session:`, `pr:`,
+  `wt:`, `pj:`, `manual`), the base picker uses the branch name and the ticket
+  project picker uses the project path. A rescan that adds, drops or reorders
+  rows keeps the same row selected and does not undo arrow-key movement made
+  while it ran. Moving the selection pins its key; changing the filter, mode or
+  scope resets to the first row.
 
 ## Built from
 

@@ -184,9 +184,10 @@ layout without it still opens the dialog from ⌘⇧R, the command palette, or
 and opens the recap; the dialog's **Workday** / **Day off** cards write the
 override (the button needs that block to reflect the setting). Holidays are
 Japan's public holidays plus `extraHolidays`/`workdays` in
-`~/.config/herdr-app/first-start.json`; **Edit dates…** opens the file. See
-`first-start/RECIPE.md` for the grouping rules, the data sources and the
-cache/state files.
+`~/.config/herdr-app/first-start.json`; **Edit dates…** opens the file. Claude
+Code hooks keep the session index and cache current as sessions run, so the
+dialog opens from the cache without scanning. See `first-start/RECIPE.md` for
+the grouping rules, the hook setup, the data sources and the cache/state files.
 
 ## Markdown review
 
